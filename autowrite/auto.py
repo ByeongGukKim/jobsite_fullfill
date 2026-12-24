@@ -7,9 +7,10 @@ from pathlib import Path
 
 from playwright.sync_api import Error, Page
 
+from . import ai
 from .assist import retry_method, suggest
 from .browser import ask, scan_page, sessions
-from .fill import Manual, _fill, _frame, _text, _INVALID
+from .fill import Manual, _fill, _frame, _text, _INVALID, button_looks
 from .guard import Guard, Stop, click_button, origin, protect_submission
 from .mapper import signature
 from .progress import Stage, control_id, write_report
@@ -77,6 +78,10 @@ def _readback(target):
     }""")
 
 
+def _shown(frame, field, target):
+    return "\n".join(button_looks(frame, field)) if field["type"] == "buttons" else _readback(target)
+
+
 def _attempt(page, m, value, mappings, method):
     frame = _frame(page, m.field)
     target = frame.locator(m.field["selector"])
@@ -95,7 +100,7 @@ def _attempt(page, m, value, mappings, method):
         _text(target, m, value, formats, sequential=True)
     else:
         _fill(frame, m, value, formats)
-    actual = _readback(target)
+    actual = _shown(frame, m.field, target)
     if m.field["type"] in ("text", "email", "tel", "number", "date", "month", "textarea"):
         expected = [value] if kind else candidates(m, value, formats)
         if not any(same(m.key, candidate, actual) for candidate in expected):
@@ -115,7 +120,7 @@ def _verify(page, stage, done):
         else:
             try:
                 target = _frame(page, m.field).locator(m.field["selector"])
-                shown = _readback(target)
+                shown = _shown(_frame(page, m.field), m.field, target)
                 if value != shown and not same(master_key, value, shown):
                     reason = "입력 후 값이 바뀜"
                 elif target.evaluate(_INVALID):
@@ -214,7 +219,7 @@ def _stage(page, guard, master, store, config, provider, stage):
             elif m.status == ASK and not m.sure and signature(m.field) not in asked:
                 uncertain.append(m)
 
-        # 매번 최신 화면에서 한 칸만 골라 실행한다. 지연 검증이 끝나야 GPT 검토와 재시도로 넘어간다.
+        # 매번 최신 화면에서 한 칸만 골라 실행한다. 지연 검증이 끝나야 AI 검토와 재시도로 넘어간다.
         if not fresh and not settled:
             page.wait_for_timeout(400)
             scan, mappings = observe()
@@ -233,13 +238,13 @@ def _stage(page, guard, master, store, config, provider, stage):
                 sig, key = signature(m.field), control_id(m)
                 choice = choices.get(sig)
                 if sig in errors:
-                    stage.notes[key] = "Codex 호출 실패"
+                    stage.notes[key] = "AI 호출 실패"
                 elif not choice and ai_rounds >= 8:
-                    stage.notes[key] = "단계별 GPT 검토 횟수 제한"
+                    stage.notes[key] = "단계별 AI 검토 횟수 제한"
                 if retrying:
                     retries[key] = choice[1] if choice else retry_method(m)
                     if retries[key] == "skip":
-                        stage.notes[key] = "GPT가 재시도 보류"
+                        stage.notes[key] = "AI가 재시도 보류"
                 else:
                     asked.add(sig)
                     if choice:
@@ -295,6 +300,8 @@ def run_auto(page: Page, master, folder: Path, config, *, provider=None, max_ste
     host = page.evaluate("location.hostname")
     store = Store(folder / "auto" / host)
     store.decisions = Store(folder).decisions
+    if provider is None and config is not None:
+        provider = ai.Fallback.for_auto(config)  # 단계가 바뀌어도 실패한 CLI를 다시 부르지 않는다
     if review:
         protect_submission(page)
     with Guard(page) as guard:

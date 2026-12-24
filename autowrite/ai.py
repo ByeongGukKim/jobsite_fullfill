@@ -111,11 +111,11 @@ class Claude:
             raise ProviderError("Claude 구독으로 로그인되어 있지 않습니다")
         return exe, f"Claude {status.get('subscriptionType') or '구독'}"
 
-    def ask(self, prompt: str) -> tuple[dict, Usage]:
+    def ask(self, prompt: str, *, instructions=SYSTEM, schema_spec=SCHEMA) -> tuple[dict, Usage]:
         exe, _ = self.login()
         done = _run([
-            exe, "-p", "--output-format", "json", "--json-schema", json.dumps(SCHEMA),
-            "--system-prompt", SYSTEM, "--tools", "", "--strict-mcp-config", "--setting-sources", "",
+            exe, "-p", "--output-format", "json", "--json-schema", json.dumps(schema_spec),
+            "--system-prompt", instructions, "--tools", "", "--strict-mcp-config", "--setting-sources", "",
             "--disable-slash-commands", "--no-session-persistence",
             "--model", self.model, "--effort", self.effort,
         ], prompt, self.timeout)
@@ -199,6 +199,30 @@ def _codex_error(done: subprocess.CompletedProcess) -> str:
 
 
 PROVIDERS = {"claude": Claude, "codex": Codex}
+
+
+class Fallback:
+    """앞의 CLI가 실패하면 같은 요청을 다음 CLI로 보낸다. 한 번 넘어가면 실행이 끝날 때까지 되돌아가지 않는다."""
+
+    def __init__(self, providers: list):
+        self.providers = list(providers)
+
+    @classmethod
+    def for_auto(cls, config: dict) -> "Fallback":
+        return cls([PROVIDERS[name](config) for name in config.get("auto_providers", ["codex", "claude"])])
+
+    def ask(self, prompt: str, **options) -> tuple[dict, Usage]:
+        errors = []
+        for i, provider in enumerate(self.providers):
+            try:
+                answer = provider.ask(prompt, **options)
+            except ProviderError as e:
+                errors.append(f"{provider.name}: {e}")
+                print(f"{provider.name} 호출 실패 · {e}")
+                continue
+            self.providers = self.providers[i:]
+            return answer
+        raise ProviderError(" / ".join(errors) or "사용할 CLI가 없습니다")
 
 
 def build_prompt(mappings: list[Mapping]) -> str:

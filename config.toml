@@ -8,6 +8,9 @@ providers = ["claude", "codex"]
 # "both":     둘 다 호출해 답이 다르면 직접 확인 요청 (토큰을 더 쓴다)
 mode = "fallback"
 
+# auto 명령에서 쓰는 순서. 앞의 것이 실패하거나 한도에 걸리면 다음 것으로 넘어간다.
+auto_providers = ["codex", "claude"]
+
 claude_model = "opus"
 claude_effort = "low"
 

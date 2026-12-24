@@ -1,4 +1,4 @@
-"""규칙 처리 뒤 남은 칸에 대해서만 Codex에 한정된 동작을 묻는다."""
+"""규칙 처리 뒤 남은 칸에 대해서만 AI CLI에 한정된 동작을 묻는다."""
 
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ def suggest(items, failed, store: Store, config, provider=None, *, errors=None):
         else:
             pending[sig] = (m, method, cache_id)
 
-    client = provider or ai.Codex(config)
+    client = provider or ai.Fallback.for_auto(config)
     requests = list(pending.items())
     for i in range(0, len(requests), ai.CHUNK):
         batch = requests[i:i+ai.CHUNK]
@@ -73,9 +73,9 @@ def suggest(items, failed, store: Store, config, provider=None, *, errors=None):
         except ai.ProviderError:
             if errors is not None:
                 errors.update(sig for sig, _ in requests[i:])
-            print("Codex 호출 실패. 남은 칸은 직접 확인하세요.")
+            print("AI 호출 실패. 남은 칸은 직접 확인하세요.")
             break
-        print(f"Codex 미해결 항목 {len(batch)}개 검토 (입력 {usage.input_tokens}, 출력 {usage.output_tokens} 토큰)")
+        print(f"{usage.provider} 미해결 항목 {len(batch)}개 검토 (입력 {usage.input_tokens}, 출력 {usage.output_tokens} 토큰)")
         actions = reply.get("actions") if isinstance(reply, dict) else None
         if not isinstance(actions, list):
             continue

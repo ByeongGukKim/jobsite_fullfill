@@ -171,6 +171,16 @@
     options: [],
   });
 
+  // 선택 여부를 나타내는 표준 속성이 없으면 버튼끼리 모양이 다른지로 판단한다.
+  const pressed = (b) => ['aria-pressed', 'aria-checked', 'aria-selected'].some((a) => b.getAttribute(a) === 'true');
+  const lookOf = (b) => {
+    const s = getComputedStyle(b);
+    const inner = b.firstElementChild ? getComputedStyle(b.firstElementChild) : s;
+    return [s.backgroundColor, s.borderTopColor, s.color, inner.color, inner.fontWeight].join('|');
+  };
+  const hasFieldBetween = (a, b) => [...document.querySelectorAll(FIELD)].some((f) =>
+    visible(f) && (a.compareDocumentPosition(f) & 4) && (f.compareDocumentPosition(b) & 4));
+
   const fields = [];
   const radios = Object.create(null);
   const used = [];
@@ -217,6 +227,31 @@
     if (label) used.push(label.node);
     return { ...base(first, 'radio', label), options, filled: checked };
   });
+
+  // 라디오 대신 일반 버튼을 나란히 둔 선택지. 저장·이동 버튼과 섞이지 않게 정해진 라벨에서만 찾는다.
+  const CHOICE_LABEL = /^(병역|군필|보훈|장애|국적|성별|내외국인|주야)/;
+  const NOT_CHOICE = /추가|삭제|저장|제출|이전|다음|검색|찾기|등록|업로드|첨부|닫기|취소|확인|동의|수정/;
+  const groups = [];
+  for (const b of document.querySelectorAll('button[type="button"]')) {
+    const text = tidy(b.textContent);
+    if (!visible(b) || !text || text.length > 40 || NOT_CHOICE.test(text) || b.matches(FIELD)
+      || b.closest('a,nav,header,footer,[role="dialog"],[role="listbox"],[role="combobox"],[role="tablist"]')) continue;
+    const label = nearbyLabel(b);
+    if (!label || !CHOICE_LABEL.test(label.text.replace(/\s/g, ''))) continue;
+    const last = groups[groups.length - 1];
+    if (last && last.label.node === label.node && !hasFieldBetween(last.buttons[last.buttons.length - 1], b)) last.buttons.push(b);
+    else groups.push({ label, buttons: [b] });
+  }
+  for (const { label, buttons } of groups) {
+    if (buttons.length < 2 || buttons.length > 8) continue;
+    used.push(label.node);
+    const looks = buttons.map(lookOf);
+    resolved.push({
+      ...base(buttons[0], 'buttons', label), placeholder: '',
+      options: buttons.map((b) => tidy(b.textContent)), button_selectors: buttons.map(selectorOf),
+      disabled: buttons.every((b) => b.disabled), filled: looks.some((l) => l !== looks[0]) || buttons.some(pressed),
+    });
+  }
 
   // 입력칸과 연결하지 못한 라벨: 자체 제작 위젯을 놓쳤는지 진단하는 용도
   const orphans = [...document.querySelectorAll('label,th,dt')]

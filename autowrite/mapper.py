@@ -78,7 +78,7 @@ def _assign_parts(fields: list[dict]) -> None:
     groups: dict[tuple, list[dict]] = defaultdict(list)
     for field in fields:
         field["part"], field["parts"] = 0, 1
-        if field["label_group"] and field["type"] not in ("checkbox", "radio", "file", "textarea"):
+        if field["label_group"] and field["type"] not in ("checkbox", "radio", "file", "textarea", "buttons"):
             groups[(field.get("frame", 0), field["label_group"])].append(field)
     for members in groups.values():
         for n, field in enumerate(members):

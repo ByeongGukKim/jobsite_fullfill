@@ -164,7 +164,7 @@ def main() -> int:
     fill.add_argument("url")
     fill.set_defaults(run=cmd_fill)
     from .auto import cmd_auto
-    auto = sub.add_parser("auto", help="규칙 우선 입력 후 Codex 보완 및 다음 단계 진행")
+    auto = sub.add_parser("auto", help="규칙 우선 입력 후 AI 보완 및 다음 단계 진행")
     auto.add_argument("url")
     auto.set_defaults(run=lambda args, master, config: cmd_auto(args, master, config, DATA))
     review = sub.add_parser("review", help="저장된 스캔을 다시 판정")

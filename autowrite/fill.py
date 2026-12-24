@@ -27,6 +27,11 @@ _INVALID = """el => {
   return !!box && (box.matches('.error--text, .v-input--has-state.error--text, .ant-form-item-has-error')
     || !!box.querySelector('.error--text, .Mui-error'));
 }"""
+_LOOK = """b => {
+  const on = ['aria-pressed', 'aria-checked', 'aria-selected'].some(a => b.getAttribute(a) === 'true');
+  const s = getComputedStyle(b), inner = b.firstElementChild ? getComputedStyle(b.firstElementChild) : s;
+  return (on ? 'on|' : '') + [s.backgroundColor, s.borderTopColor, s.color, inner.color, inner.fontWeight].join('|');
+}"""
 _OPTION = '[role="option"]:visible, .v-menu__content.menuable__content__active .v-list-item:visible'
 _CHOICE_TEXT = """el => {
   const copy = el.cloneNode(true);
@@ -78,6 +83,8 @@ def _fill(frame: Frame, m: Mapping, value: str, formats: list[str]) -> str:
         raise Manual("스캔한 뒤 화면 구조가 바뀜")
     if field["type"] == "radio":
         return _radio(frame, target, m, value)
+    if field["type"] == "buttons":
+        return _buttons(frame, m, value)
     if field["type"] == "select":
         return _select(target, m, value)
     if field["type"] == "combobox":
@@ -159,6 +166,35 @@ def _radio(frame: Frame, first: Locator, m: Mapping, value: str) -> str:
     if not choice.evaluate(checked):
         raise Manual("선택이 유지되지 않음")
     return options[index]
+
+
+def button_looks(frame: Frame, field: dict) -> list[str]:
+    """버튼별 모양. 선택 속성이 없는 사이트에서는 모양이 혼자 다른 버튼을 선택된 것으로 본다."""
+    looks = []
+    for selector in field["button_selectors"]:
+        button = frame.locator(selector)
+        if button.count() != 1:
+            raise Manual("스캔한 뒤 화면 구조가 바뀜")
+        looks.append(button.evaluate(_LOOK))
+    return looks
+
+
+def _buttons(frame: Frame, m: Mapping, value: str) -> str:
+    field = m.field
+    before = button_looks(frame, field)
+    if len(set(before)) > 1 or before[0].startswith("on|"):
+        raise Manual("이미 값이 있어 건드리지 않음")
+    index = _pick(m, value, field["options"])
+    button = frame.locator(field["button_selectors"][index])
+    if "".join(button.inner_text().split()) != "".join(field["options"][index].split()):
+        raise Manual("스캔한 뒤 화면 구조가 바뀜")
+    button.click(timeout=TIMEOUT)
+    frame.page.mouse.move(0, 0)  # 마우스가 올라간 모양을 선택된 모양으로 오인하지 않게 한다
+    frame.page.wait_for_timeout(300)
+    after = button_looks(frame, field)
+    if after[index] == before[index] or any(after[i] == after[index] for i in range(len(after)) if i != index):
+        raise Manual("선택이 유지됐는지 확인하지 못함")
+    return field["options"][index]
 
 
 def _combobox(frame: Frame, target: Locator, m: Mapping, value: str) -> str:

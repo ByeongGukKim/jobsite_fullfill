@@ -152,11 +152,11 @@ class Codex:
             raise ProviderError("ChatGPT 구독으로 로그인되어 있지 않습니다")
         return exe, "ChatGPT"
 
-    def ask(self, prompt: str) -> tuple[dict, Usage]:
+    def ask(self, prompt: str, *, instructions=SYSTEM, schema_spec=SCHEMA) -> tuple[dict, Usage]:
         exe, _ = self.login()
         with tempfile.TemporaryDirectory() as folder:
             schema, answer = Path(folder, "schema.json"), Path(folder, "answer.json")
-            schema.write_text(json.dumps(SCHEMA), encoding="utf-8")
+            schema.write_text(json.dumps(schema_spec), encoding="utf-8")
             cmd = [
                 exe, "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
                 "--skip-git-repo-check", "--sandbox", "read-only", "--json",
@@ -168,7 +168,7 @@ class Codex:
                 cmd += ["--disable", feature]
             if self.model:
                 cmd += ["--model", self.model]
-            done = _run([*cmd, "-"], f"{SYSTEM}\n\n{prompt}", self.timeout)
+            done = _run([*cmd, "-"], f"{instructions}\n\n{prompt}", self.timeout)
             if done.returncode or not answer.is_file():
                 raise ProviderError(f"호출 실패 (종료 코드 {done.returncode}): {_codex_error(done)}")
             try:
@@ -207,6 +207,14 @@ def build_prompt(mappings: list[Mapping]) -> str:
     for i, m in enumerate(mappings):
         f = m.field
         item = {"i": i, "s": f["sections"], "l": f["label"], "t": f["type"], "r": m.key, "ok": m.sure}
+        if f.get("paired_given_name"):
+            item["l"] += " (인접한 영문 성 입력칸이 별도로 있음)"
+        if f.get("autocomplete"):
+            item["autocomplete"] = f["autocomplete"]
+        if f.get("school_group"):
+            item["school_group"] = f["school_group"]
+        if f.get("edu_search"):
+            item["search"] = f["edu_search"]
         if f["placeholder"]:
             item["h"] = f["placeholder"]
         if f["options"]:

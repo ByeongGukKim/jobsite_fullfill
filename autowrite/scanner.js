@@ -10,7 +10,7 @@
   // 일부 채용 사이트는 전역 Map, Set을 순회할 수 없는 자체 구현으로 바꾼다.
   const IGNORED = ['hidden', 'password', 'submit', 'button', 'image', 'reset', 'search'];
   const WRAPPER = '[role="combobox"],[aria-haspopup="listbox"]';
-  const EMPTY_CHOICE = /^(-+|선택|선택하세요|선택해\s?주세요|select.*)?$/i;
+  const EMPTY_CHOICE = /^(-+|선택|선택하세요|선택해\s?주세요|select.*|YYYY|MM|(?:연도|년도?|월)(?:\s*선택)?)?$/i;
   const tidy = (t) => t.replace(/[\u200b-\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim();
   const UNIT = /^[\s\d년월일시분/~.,:@()*\-–—+]*$/;
 
@@ -93,11 +93,20 @@
   const sectionsOf = (el, label) => {
     const out = [];
     const push = (t) => { if (usable(t) && t.length <= 40 && t !== label && !out.includes(t)) out.push(t); };
+    const school = /^(고등학교|고교|대학교|전문대학|대학원|대학)(?:\s*(?:학력|정보|사항|\d+))?$/;
+    const row = el.closest('tr');
+    if (row) {
+      for (const th of row.querySelectorAll('th')) {
+        const t = textOf(th);
+        if (school.test(t)) push(t);
+      }
+    }
     for (let node = el; node && node !== document.body && out.length < 3; node = node.parentElement) {
       const own = [...node.children].find((c) => c.matches('legend,caption'));
       if (own) push(textOf(own));
       for (let p = node.previousElementSibling; p; p = p.previousElementSibling) {
         if (hasField(p)) continue;
+        if (school.test(textOf(p))) { push(textOf(p)); break; }
         const heads = p.matches(HEADING) ? [p] : [...p.querySelectorAll(HEADING)];
         if (heads.length) { push(textOf(heads[heads.length - 1])); break; }
       }
@@ -125,12 +134,30 @@
     if (role === 'combobox' || el.getAttribute('aria-haspopup') === 'listbox') return 'combobox';
     return ['radio', 'checkbox', 'file', 'date', 'month', 'email', 'tel', 'number'].includes(el.type) ? el.type : 'text';
   };
+  // 학력 검색 링크의 고정 문구와 필드 속성만 읽는다. 학교명이나 선택값은 기록하지 않는다.
+  const eduInfo = (el) => {
+    const marker = [el.title, el.getAttribute('aria-label'), el.getAttribute('placeholder')].join(' ');
+    const box = el.closest('td,dd,li') || el.closest('label')?.parentElement || el.parentElement;
+    const controls = box && !box.matches('body,form,main') && box.querySelectorAll('a,button,input[type=button]');
+    const hints = Array.from(controls || []).map(b => tidy([b.textContent, b.title, b.getAttribute('aria-label'),
+      b.querySelector('img')?.alt, b.type === 'button' ? b.value : ''].join(' ')));
+    const school = hints.find(t=>/(학교|대학|고교).*(검색|찾기)/.test(t) && !/전공|학과/.test(t));
+    const major = hints.some(t=>/(전공|학과).*(검색|찾기)/.test(t));
+    const text = marker + ' ' + (school || '');
+    const kind = /대학원/.test(text) ? 'grad' : /고등학교|고교/.test(text) || /highsch/i.test(el.name) ? 'highschool'
+      : /전문대/.test(text) ? 'junior' : /대학교/.test(text) ? 'univ' : /대학/.test(text) ? 'college' : '';
+    return {edu_kind:kind, edu_search:school ? 'school' : major ? 'major' : ''};
+  };
   const base = (el, type, label) => ({
+    ...eduInfo(el),
     type,
+    form_group: el.form ? idOf(el.form) : 0,
+    autocomplete: (el.getAttribute('autocomplete') || '').split(/\s+/)
+      .find(t => ['address-line1', 'address-line2', 'postal-code', 'family-name', 'given-name'].includes(t)) || '',
     label: label?.text || '',
     label_group: label ? String(label.group) : '',
     sections: sectionsOf(el, label?.text || ''),
-    placeholder: el.getAttribute('placeholder') || '',
+    placeholder: el.getAttribute('placeholder') || el.getAttribute('title') || '',
     name: el.getAttribute('name') || '',
     selector: selectorOf(el),
     max_length: el.maxLength > 0 ? el.maxLength : null,
@@ -138,7 +165,7 @@
       || /\*|필수/.test(label?.node?.textContent || '')
       || !!label?.node?.matches?.('[class*="required" i],[class*="essential" i]'),
     disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true' || !!innerInput(el)?.disabled,
-    readonly: type !== 'combobox' && !!el.readOnly,
+    readonly: type !== 'combobox' && (!!el.readOnly || el.getAttribute('aria-readonly') === 'true'),
     searchable: type === 'combobox' && !!(el.tagName === 'INPUT' ? !el.readOnly : innerInput(el) && !innerInput(el).readOnly),
     value_format: dateFormat(el),
     options: [],
@@ -170,7 +197,7 @@
     const f = base(el, type, label);
     if (type === 'select') f.options = [...el.options].map((o) => o.text.trim()).filter(Boolean).slice(0, 60);
     f.filled = type === 'checkbox' ? !!el.checked || el.getAttribute('aria-checked') === 'true'
-      : type === 'select' ? el.selectedIndex > 0
+      : type === 'select' ? el.selectedIndex > 0 || (!!el.value && !EMPTY_CHOICE.test(tidy(el.selectedOptions[0]?.text || '')))
       : type === 'combobox' ? choiceFilled(el)
       : !!(el.value || (el.isContentEditable && el.textContent.trim()));
     fields.push(f);
@@ -195,9 +222,10 @@
   const orphans = [...document.querySelectorAll('label,th,dt')]
     .filter((n) => visible(n) && !n.querySelector(FIELD) && !n.control && !used.some((u) => u === n || u.contains?.(n) || n.contains(u)))
     .map(textOf).filter((t) => usable(t) && t.length <= 40);
-  const addButtons = [...document.querySelectorAll('button,a[role="button"],a[href="#"],a[href^="javascript"]')]
-    .filter((b) => visible(b) && /추가/.test(b.textContent)).map((b) => ({
-      text: b.textContent.replace(/\s+/g, ' ').trim().slice(0, 40), sections: sectionsOf(b, ''), selector: selectorOf(b),
+  const buttonText = b => tidy((b.tagName === 'INPUT' ? b.value : b.textContent) || b.getAttribute('aria-label') || b.title || '');
+  const addButtons = [...document.querySelectorAll('button,input[type=button],a[role="button"],a[href="#"],a[href^="javascript"]')]
+    .filter((b) => visible(b) && /추가/.test(buttonText(b))).map((b) => ({
+      text: buttonText(b).slice(0, 40), sections: sectionsOf(b, ''), selector: selectorOf(b),
     }));
   // 표준 속성이 없어 입력칸으로 알아보지 못한 클릭 위젯의 뼈대. 글자는 남기지 않는다.
   const skeleton = (n, depth = 0) => {

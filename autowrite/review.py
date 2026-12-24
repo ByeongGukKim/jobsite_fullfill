@@ -8,8 +8,8 @@ from collections import Counter
 from pathlib import Path
 
 from . import ai
-from .catalog import BY_KEY, LIST_GROUPS
-from .mapper import Mapping, assign_indexes, map_fields, signature
+from .catalog import BY_KEY, LIST_GROUPS, activity_context
+from .mapper import Mapping, assign_indexes, map_fields, signature, school_date_parts
 from .master import Master
 
 READY, ASK, NO_DATA, KEEP, SKIP = "입력 가능", "확인 필요", "데이터 없음", "이미 입력됨", "대상 아님"
@@ -74,8 +74,9 @@ class Store:
         return entry["answer"] if entry and entry.get("v") == ai.PROMPT_VERSION and entry["rule"] == m.key and entry["sure"] == m.sure else None
 
 
-def judge(scan: dict, master: Master, store: Store, config: dict, use_ai: bool, providers: list | None = None):
-    mappings = map_fields(scan["fields"])
+def judge(scan: dict, master: Master, store: Store, config: dict, use_ai: bool, providers: list | None = None,
+          *, suggestions: dict[str, str] | None = None, own_rows=None):
+    mappings = map_fields(scan["fields"], own_rows=own_rows or ())
     for m in mappings:
         if not m.skip and _not_needed(m, master):
             m.skip, m.key = "dependent", None
@@ -97,6 +98,8 @@ def judge(scan: dict, master: Master, store: Store, config: dict, use_ai: bool, 
             continue
         sig = sigs[id(m)]
         decided, answer = store.decisions.get(sig), store.cached(sig, m)
+        if suggestions is not None:
+            answer = suggestions.get(sig)
         if decided == ai.UNKNOWN:
             m.key, m.status, m.note = None, SKIP, "직접 제외함"
         elif decided:
@@ -111,14 +114,28 @@ def judge(scan: dict, master: Master, store: Store, config: dict, use_ai: bool, 
             m.status, m.note = READY, "규칙+AI 일치"
         else:
             m.status, m.note = ASK, f"AI 의견: {BY_KEY[answer].desc}"
+        if (m.status == READY and m.field.get("edu_search") and m.field.get("school_group")
+                and m.key and m.key.split(".")[0] == m.field["school_group"]):
+            m.sure = True
+        # AI도 제목이 불분명한 경력란을 활동란으로 오인할 수 있다.
+        if not decided and m.key and m.key.startswith("activity.") and not activity_context(m.field):
+            m.key, m.status, m.note = None, ASK, "개인 활동 구역인지 확인 필요"
+    school_date_parts(mappings)
     assign_indexes(mappings)
 
     # 직접 입력한 순서가 마스터와 다를 수 있다. 일부만 채워진 목록을 이어서 채우면 서로 다른 항목이 섞인다.
-    started = {m.key.split(".")[0] for m in mappings if m.key and m.field.get("filled")} & set(LIST_GROUPS)
+    # 자동 진행에서 방금 채운 같은 행은 재스캔해도 기존 사용자 입력으로 간주하지 않는다.
+    started = {m.key.split(".")[0] for m in mappings if m.key and m.field.get("filled")
+               and (m.field.get("frame"), m.field.get("selector"), m.key, m.index)
+               not in (own_rows or ())} & set(LIST_GROUPS)
     seen: set[tuple] = set()
     for m in mappings:
         if m.field.get("filled") and m.status in (READY, ASK):
             m.status = KEEP
+        if m.status == READY and (m.field.get("disabled") or m.field.get("readonly")):
+            m.status, m.note = ASK, "직접 입력할 수 없는 칸"
+        if m.status == READY and m.key == "person.address" and m.parts > 1:
+            m.status, m.note = ASK, "기본주소와 상세주소 구분 필요"
         if m.key and m.status in (READY, KEEP):
             slot = (m.key, m.index, m.part)
             if m.status == READY and m.key.split(".")[0] in started:

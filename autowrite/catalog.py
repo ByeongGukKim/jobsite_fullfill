@@ -141,6 +141,24 @@ _GROUP_PATTERNS: tuple[tuple[str, frozenset[str]], ...] = tuple(
 UNSUPPORTED = re.compile(r"봉사|해외|어학연수|연구실적|논문|특허|인턴|관련활동|^경력|^직장|대학원")
 
 
+def career_context(field: dict) -> bool:
+    """안쪽 '프로젝트' 제목보다 바깥의 근무 경력 구역을 우선한다."""
+    for title in [*field["sections"], field["label"]]:
+        text = re.sub(r"\s", "", title)
+        if re.search(r"직무경력|근무경력|(?<!수상)경력(사항|기술|정보|이력)|직장|재직|근무처|근무이력|인턴", text):
+            return True
+        if re.fullmatch(r"[\d.()\-]*경력(사항|상세|입력)?", text):
+            return True
+    return bool(re.search(r"career|employment|workHistory", field.get("name", ""), re.I))
+
+
+def activity_context(field: dict) -> bool:
+    return not career_context(field) and any(
+        re.search(r"학내외|교내외|대외활동|동아리|개인프로젝트|사회활동|^활동사항$", re.sub(r"\s", "", title))
+        for title in field["sections"]
+    )
+
+
 def unsupported(sections: list[str], label: str) -> bool:
     for title in sections:
         text = re.sub(r"\s", "", title)

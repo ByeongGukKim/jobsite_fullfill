@@ -37,6 +37,8 @@ def choose_option(key: str, value: str, options: list[str]) -> int | None:
     number = _number(value)
     matched = []
     for i, option in enumerate(options):
+        if BY_KEY[key].kind == "date" and number is not None:
+            option = re.sub(r"\s*[년월일]\s*$", "", option)
         latin = re.sub(r"[^a-z]", "", option.lower())
         forms = {*variants(option), normalize(re.sub(r"\(.*?\)", "", option)), latin} - {""}
         if forms & wanted or (number is not None and _number(option) == number):
@@ -75,7 +77,7 @@ def candidates(m: Mapping, value: str, page_formats: list[str]) -> list[str]:
     part, parts = m.part, m.parts
     if m.key == "person.name_ko" and m.split_name:
         return [value]  # input_value에서 이미 분리된 값
-    if any(v.endswith("기간") for v in variants(field["label"])) and parts % 2 == 0:
+    if not field.get("school_date") and any(v.endswith("기간") for v in variants(field["label"])) and parts % 2 == 0:
         parts //= 2
         part %= parts
 

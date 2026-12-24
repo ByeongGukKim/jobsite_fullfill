@@ -21,6 +21,7 @@ DONE, MANUAL = "입력함", "직접 입력 필요"
 TIMEOUT = 4000
 
 _INVALID = """el => {
+  if (el.validity && !el.validity.valid) return true;
   if (el.getAttribute('aria-invalid') === 'true') return true;
   const box = el.closest('.v-input, .MuiFormControl-root, .ant-form-item');
   return !!box && (box.matches('.error--text, .v-input--has-state.error--text, .ant-form-item-has-error')
@@ -93,14 +94,20 @@ def _fill(frame: Frame, m: Mapping, value: str, formats: list[str]) -> str:
     return _text(target, m, value, formats)
 
 
-def _text(target: Locator, m: Mapping, value: str, formats: list[str]) -> str:
+def _text(target: Locator, m: Mapping, value: str, formats: list[str], *, sequential=False) -> str:
     if target.input_value(timeout=TIMEOUT).strip():
         raise Manual("이미 값이 있어 건드리지 않음")
     tries = candidates(m, value, formats)
     if not tries:
         raise Manual("여러 칸으로 나뉜 형식을 알 수 없음")
     for text in tries:
-        target.fill(text, timeout=TIMEOUT)
+        if sequential:
+            if not text.isprintable():
+                raise Manual("키 입력으로 재시도할 수 없는 문자")
+            target.fill("", timeout=TIMEOUT)
+            target.press_sequentially(text, delay=35, timeout=TIMEOUT + 50 * len(text))
+        else:
+            target.fill(text, timeout=TIMEOUT)
         target.blur(timeout=TIMEOUT)
         target.page.wait_for_timeout(150)  # 사이트의 형식 변환과 검사를 기다린다
         if same(m.key, text, target.input_value(timeout=TIMEOUT)) and not target.evaluate(_INVALID):
@@ -120,7 +127,9 @@ def _pick(m: Mapping, value: str, options: list[str]) -> int:
 
 
 def _select(target: Locator, m: Mapping, value: str) -> str:
-    if target.evaluate("el => el.selectedIndex > 0"):
+    if target.evaluate(r"""el => el.selectedIndex > 0 || (!!el.value &&
+        !/^(-+|선택|선택하세요|선택해\s?주세요|select.*|YYYY|MM|(?:연도|년도?|월)(?:\s*선택)?)?$/i.test(
+          el.selectedOptions[0]?.text.trim() || ''))"""):
         raise Manual("이미 값이 있어 건드리지 않음")
     options = target.evaluate("el => [...el.options].map(o => o.text.trim())")
     parts = candidates(m, value, []) if m.parts > 1 else [value]

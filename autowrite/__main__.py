@@ -54,6 +54,8 @@ def _scan(page, master, config: dict, use_ai: bool):
     from .browser import scan_page
 
     scan = redact(scan_page(page), master)
+    if scan["failed_frames"]:
+        print(f"읽지 못한 프레임 {scan['failed_frames']}이 있습니다. 화면이 다 뜬 뒤 다시 스캔하세요.")
     name = f"{scan['host']}_{scan['scanned_at'].replace(':', '').replace('-', '')}"
     path = DATA / "scans" / f"{name}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -161,13 +163,17 @@ def main() -> int:
     fill = sub.add_parser("fill", help="빈칸에 값 입력 (저장과 제출은 하지 않음)")
     fill.add_argument("url")
     fill.set_defaults(run=cmd_fill)
+    from .auto import cmd_auto
+    auto = sub.add_parser("auto", help="규칙 우선 입력 후 Codex 보완 및 다음 단계 진행")
+    auto.add_argument("url")
+    auto.set_defaults(run=lambda args, master, config: cmd_auto(args, master, config, DATA))
     review = sub.add_parser("review", help="저장된 스캔을 다시 판정")
     review.add_argument("scan", type=Path)
     review.set_defaults(run=cmd_review)
     decide = sub.add_parser("decide", help="확인 필요 항목을 직접 확정")
     decide.add_argument("scan", type=Path)
     decide.set_defaults(run=cmd_decide)
-    for command in (scan, fill, review):
+    for command in (scan, fill, review, auto):
         command.add_argument("--no-ai", dest="ai", action="store_false", help="규칙만 사용")
     args = parser.parse_args()
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import queue
 import threading
 from collections.abc import Iterator
@@ -16,10 +17,13 @@ SCANNER = (Path(__file__).parent / "scanner.js").read_text(encoding="utf-8")
 
 def scan_page(page: Page) -> dict:
     merged: dict = {"fields": [], "orphan_labels": [], "add_buttons": [], "widgets": [], "blind": False}
+    failed_frames = []
     for n, frame in enumerate(page.frames):
         try:
-            found = frame.evaluate(SCANNER)
-        except Error:
+            # 전역 Map을 바꾼 사이트에서 Playwright의 객체 직렬화가 깨질 수 있다.
+            found = json.loads(frame.evaluate(f"() => JSON.stringify(({SCANNER})())"))
+        except (Error, TypeError, json.JSONDecodeError):
+            failed_frames.append(n)
             continue  # 스캔 중 사라지거나 접근할 수 없는 프레임
         for item in found["fields"] + found["add_buttons"]:
             item["frame"] = n
@@ -31,6 +35,7 @@ def scan_page(page: Page) -> dict:
         "host": urlparse(page.url).hostname or "",
         "url": page.url,
         "scanned_at": datetime.now().isoformat(timespec="seconds"),
+        "failed_frames": failed_frames,
         **merged,
     }
 
@@ -68,13 +73,16 @@ def _choose(page: Page) -> Page | None:
     return pages[int(answer) - 1] if answer.isdigit() and 0 < int(answer) <= len(pages) else None
 
 
-def sessions(url: str, profile: Path, action: str = "스캔") -> Iterator[Page]:
+def sessions(url: str, profile: Path, action: str = "스캔", *, automated=False) -> Iterator[Page]:
     """Enter를 누를 때마다 작업할 화면을 내보낸다."""
     profile.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as p:
         context = p.chromium.launch_persistent_context(
             str(profile), channel="chrome", headless=False, no_viewport=True,
+            service_workers="block" if automated else "allow",
         )
+        if automated:
+            context.route_web_socket("**/*", lambda socket: socket.close())
         # 아무것도 하지 않는 처리기를 달아 사이트 알림창을 사람이 직접 누르게 둔다
         context.on("dialog", lambda dialog: None)
         page = context.pages[0] if context.pages else context.new_page()

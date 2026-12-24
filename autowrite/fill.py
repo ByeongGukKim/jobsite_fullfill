@@ -1,0 +1,173 @@
+"""'입력 가능'으로 판정된 빈칸에 값을 넣고, 넣은 값을 다시 읽어 확인한다.
+
+지키는 것:
+- 이미 값이 있는 칸은 건드리지 않는다. 입력 직전에 한 번 더 확인한다.
+- 입력칸, 선택지 외에는 누르지 않는다. 저장, 다음, 제출, 추가, 삭제 버튼을 다루는 코드는 없다.
+- 확인에 실패하면 넣은 값을 지우고 직접 입력하도록 알린다.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from playwright.sync_api import Error, Frame, Locator, Page
+
+from .catalog import BY_KEY
+from .mapper import Mapping
+from .master import Master
+from .values import candidates, choose_option, same
+
+DONE, MANUAL = "입력함", "직접 입력 필요"
+TIMEOUT = 4000
+
+_INVALID = """el => {
+  if (el.getAttribute('aria-invalid') === 'true') return true;
+  const box = el.closest('.v-input, .MuiFormControl-root, .ant-form-item');
+  return !!box && (box.matches('.error--text, .v-input--has-state.error--text, .ant-form-item-has-error')
+    || !!box.querySelector('.error--text, .Mui-error'));
+}"""
+_OPTION = '[role="option"]:visible, .v-menu__content.menuable__content__active .v-list-item:visible'
+_CHOICE_TEXT = """el => {
+  const copy = el.cloneNode(true);
+  copy.querySelectorAll('label,[role="listbox"],svg,i,legend').forEach(n => n.remove());
+  const input = el.tagName === 'INPUT' ? el : el.querySelector('input:not([type="hidden"])');
+  return (copy.textContent + ' ' + (input ? input.value : '')).replace(/[\\u200b-\\u200d\\ufeff]/g, '').trim();
+}"""
+
+
+@dataclass
+class Outcome:
+    mapping: Mapping
+    status: str
+    note: str = ""
+
+
+class Manual(Exception):
+    """자동으로 넣지 않고 사람에게 넘기는 이유."""
+
+
+def fill_all(page: Page, todo: list[Mapping], master: Master, on_page: list[Mapping]) -> list[Outcome]:
+    """on_page는 화면의 모든 칸이다. 이미 입력된 날짜의 형식을 참고한다."""
+    formats = [m.field["value_format"] for m in on_page if m.field.get("value_format")]
+    outcomes = []
+    for m in todo:
+        value = m.input_value(master)
+        try:
+            if not value:
+                raise Manual("입력할 값을 확정할 수 없음")
+            outcomes.append(Outcome(m, DONE, _fill(_frame(page, m.field), m, value, formats)))
+        except Manual as e:
+            outcomes.append(Outcome(m, MANUAL, str(e)))
+        except Error as e:
+            outcomes.append(Outcome(m, MANUAL, f"화면이 반응하지 않음: {e.message.splitlines()[0][:80]}"))
+    return outcomes
+
+
+def _frame(page: Page, field: dict) -> Frame:
+    number = field.get("frame", 0)
+    if number >= len(page.frames) or (number and page.frames[number].url != field["frame_url"]):
+        raise Manual("스캔한 뒤 화면 구조가 바뀜")
+    return page.frames[number]
+
+
+def _fill(frame: Frame, m: Mapping, value: str, formats: list[str]) -> str:
+    field = m.field
+    target = frame.locator(field["selector"])
+    if target.count() != 1:
+        raise Manual("스캔한 뒤 화면 구조가 바뀜")
+    if field["type"] == "radio":
+        return _radio(frame, target, m, value)
+    if field["type"] == "select":
+        return _select(target, m, value)
+    if field["type"] == "combobox":
+        if m.key == "person.email" and m.parts == 1 and target.evaluate(
+            """el => el.matches('input:not([readonly]):not(:disabled)')
+              && (el.type === 'email' || el.autocomplete === 'email' || /(^|[.])email$/i.test(el.name))"""
+        ):
+            return _text(target, m, value, formats)
+        return _combobox(frame, target, m, value)
+    if field["type"] == "checkbox":
+        raise Manual("체크박스는 직접 선택")
+    if field.get("readonly"):
+        raise Manual("달력이나 검색창으로만 입력되는 칸")
+    return _text(target, m, value, formats)
+
+
+def _text(target: Locator, m: Mapping, value: str, formats: list[str]) -> str:
+    if target.input_value(timeout=TIMEOUT).strip():
+        raise Manual("이미 값이 있어 건드리지 않음")
+    tries = candidates(m, value, formats)
+    if not tries:
+        raise Manual("여러 칸으로 나뉜 형식을 알 수 없음")
+    for text in tries:
+        target.fill(text, timeout=TIMEOUT)
+        target.blur(timeout=TIMEOUT)
+        target.page.wait_for_timeout(150)  # 사이트의 형식 변환과 검사를 기다린다
+        if same(m.key, text, target.input_value(timeout=TIMEOUT)) and not target.evaluate(_INVALID):
+            if BY_KEY[m.key].kind == "date" and not text[4:5].isdigit() and len(text) > 4:
+                formats.insert(0, f"YYYY{text[4]}MM")  # 받아들여진 구분 기호를 다음 날짜에 먼저 쓴다
+            return ""
+    target.fill("", timeout=TIMEOUT)
+    target.blur(timeout=TIMEOUT)
+    raise Manual("사이트가 값을 받아들이지 않아 비워 둠")
+
+
+def _pick(m: Mapping, value: str, options: list[str]) -> int:
+    index = choose_option(m.key, value, options)
+    if index is None:
+        raise Manual("맞는 선택지를 정하지 못함: " + ", ".join(o for o in options if o)[:80])
+    return index
+
+
+def _select(target: Locator, m: Mapping, value: str) -> str:
+    if target.evaluate("el => el.selectedIndex > 0"):
+        raise Manual("이미 값이 있어 건드리지 않음")
+    options = target.evaluate("el => [...el.options].map(o => o.text.trim())")
+    parts = candidates(m, value, []) if m.parts > 1 else [value]
+    index = _pick(m, parts[0] if parts else value, options)
+    target.select_option(index=index, timeout=TIMEOUT)
+    if target.evaluate("el => el.selectedIndex") != index:
+        raise Manual("선택이 유지되지 않음")
+    return options[index]
+
+
+def _radio(frame: Frame, first: Locator, m: Mapping, value: str) -> str:
+    options = m.field["options"]
+    index = _pick(m, value, options)
+    if m.field["name"]:
+        group = frame.locator(f'input[type="radio"][name="{m.field["name"]}"]')
+    else:
+        box = first.locator('xpath=ancestor::*[@role="radiogroup" or self::fieldset][1]')
+        group = box.locator('[role="radio"], input[type="radio"]')
+    if group.count() != len(options):
+        raise Manual("선택지 구조를 알 수 없음")
+    checked = "el => !!el.checked || el.getAttribute('aria-checked') === 'true'"
+    if any(group.nth(i).evaluate(checked) for i in range(len(options))):
+        raise Manual("이미 값이 있어 건드리지 않음")
+    choice = group.nth(index)
+    label = choice.locator("xpath=ancestor::label[1]")
+    (label if not choice.is_visible() and label.count() else choice).click(timeout=TIMEOUT)
+    if not choice.evaluate(checked):
+        raise Manual("선택이 유지되지 않음")
+    return options[index]
+
+
+def _combobox(frame: Frame, target: Locator, m: Mapping, value: str) -> str:
+    if m.field.get("searchable"):
+        raise Manual("검색해서 고르는 칸")
+    before = target.evaluate(_CHOICE_TEXT)
+    target.click(timeout=TIMEOUT)
+    options = frame.locator(_OPTION)
+    try:
+        options.first.wait_for(state="visible", timeout=TIMEOUT)
+        texts = [t.strip() for t in options.all_inner_texts()]
+        index = _pick(m, value, texts)
+        options.nth(index).click(timeout=TIMEOUT)
+    except (Error, Manual) as e:
+        frame.page.keyboard.press("Escape")
+        raise e if isinstance(e, Manual) else Manual("선택지 목록을 읽지 못함") from e
+    frame.page.wait_for_timeout(200)
+    after = target.evaluate(_CHOICE_TEXT)
+    if after == before or texts[index] not in after:
+        raise Manual("선택이 유지됐는지 확인하지 못함")
+    return texts[index]

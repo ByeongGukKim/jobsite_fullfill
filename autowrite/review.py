@@ -1,0 +1,200 @@
+"""스캔 결과를 규칙, 저장된 판단, AI 순서로 판정하고 리포트를 만든다."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+from pathlib import Path
+
+from . import ai
+from .catalog import BY_KEY, LIST_GROUPS
+from .mapper import Mapping, assign_indexes, map_fields, signature
+from .master import Master
+
+READY, ASK, NO_DATA, KEEP, SKIP = "입력 가능", "확인 필요", "데이터 없음", "이미 입력됨", "대상 아님"
+_SKIP_NOTES = {"essay": "자기소개서", "consent": "동의 항목은 직접 확인", "file": "첨부파일", "section": "마스터에 없는 종류", "dependent": "비대상이라 불필요"}
+# 해당자만 채우는 부속 칸. 마스터에서 비대상이 확실하면 확인할 필요가 없다.
+_DEPENDENT = (
+    (re.compile(r"보훈.*(번호|종류|관계|비율|등급|증명)"), "person.veteran", {"비대상"}),
+    (re.compile(r"장애.*(번호|종류|정도|등급|년도|연도|증명)"), "person.disability", {"비대상"}),
+    (re.compile(r"(면제|미필).*사유"), "military.status", {"군필"}),
+)
+_PII = (
+    re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"),
+    re.compile(r"01\d[-.\s]?\d{3,4}[-.\s]?\d{4}"),
+    re.compile(r"\d{6}\s*-\s*\d{7}"),
+)
+
+
+def redact(scan: dict, master: Master) -> dict:
+    """라벨이나 제목에 섞인 개인정보를 가린다. 저장과 AI 전송 전에 적용한다."""
+    sensitive = sorted(master.sensitive_values(), key=len, reverse=True)
+
+    def clean(value):
+        if isinstance(value, dict):
+            return {k: v if k == "selector" else clean(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [clean(v) for v in value]
+        if isinstance(value, str):
+            for secret in sensitive:
+                value = value.replace(secret, "[개인정보]")
+            for pattern in _PII:
+                value = pattern.sub("[개인정보]", value)
+        return value
+
+    return {**clean({k: v for k, v in scan.items() if k != "url"}), "url": scan.get("url", "")}
+
+
+def _not_needed(m: Mapping, master: Master) -> bool:
+    text = re.sub(r"\s", "", m.field["label"] + m.field["placeholder"])
+    return any(p.search(text) and master.value(key) in values for p, key, values in _DEPENDENT)
+
+
+class Store:
+    """AI 검증 결과(cache)와 직접 확정한 답(decisions)."""
+
+    def __init__(self, folder: Path):
+        self.folder = folder
+        self.cache = self._load("ai_cache.json")
+        self.decisions = self._load("decisions.json")
+
+    def _load(self, name: str) -> dict:
+        path = self.folder / name
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+    def save(self) -> None:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        for name, data in (("ai_cache.json", self.cache), ("decisions.json", self.decisions)):
+            (self.folder / name).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    def cached(self, sig: str, m: Mapping) -> str | None:
+        entry = self.cache.get(sig)
+        # 규칙이 바뀌어 추정이 달라졌으면 다시 검증한다
+        return entry["answer"] if entry and entry.get("v") == ai.PROMPT_VERSION and entry["rule"] == m.key and entry["sure"] == m.sure else None
+
+
+def judge(scan: dict, master: Master, store: Store, config: dict, use_ai: bool, providers: list | None = None):
+    mappings = map_fields(scan["fields"])
+    for m in mappings:
+        if not m.skip and _not_needed(m, master):
+            m.skip, m.key = "dependent", None
+    active = [m for m in mappings if not m.skip]
+    sigs = {id(m): signature(m.field) for m in active}
+
+    result = ai.Result({}, [], [])
+    pending = [m for m in active if sigs[id(m)] not in store.decisions and store.cached(sigs[id(m)], m) is None]
+    if use_ai and pending:
+        result = ai.verify(pending, config, providers)
+        for m in pending:
+            if (answer := result.verdicts.get(sigs[id(m)])) is not None:
+                store.cache[sigs[id(m)]] = {"v": ai.PROMPT_VERSION, "rule": m.key, "sure": m.sure, "answer": answer}
+        store.save()
+
+    for m in mappings:
+        if m.skip:
+            m.status, m.note = SKIP, _SKIP_NOTES[m.skip]
+            continue
+        sig = sigs[id(m)]
+        decided, answer = store.decisions.get(sig), store.cached(sig, m)
+        if decided == ai.UNKNOWN:
+            m.key, m.status, m.note = None, SKIP, "직접 제외함"
+        elif decided:
+            m.key, m.status, m.note = decided, READY, "직접 확정"
+        elif answer is None:
+            m.status, m.note = (READY, "규칙 (AI 미검증)") if m.sure else (ASK, "규칙이 확신하지 못함")
+        elif answer == ai.UNKNOWN:
+            m.status, m.note = ASK, "AI도 맞는 항목을 찾지 못함"
+        elif m.key is None:
+            m.key, m.status, m.note = answer, READY, "AI가 찾음"
+        elif answer == m.key:
+            m.status, m.note = READY, "규칙+AI 일치"
+        else:
+            m.status, m.note = ASK, f"AI 의견: {BY_KEY[answer].desc}"
+    assign_indexes(mappings)
+
+    # 직접 입력한 순서가 마스터와 다를 수 있다. 일부만 채워진 목록을 이어서 채우면 서로 다른 항목이 섞인다.
+    started = {m.key.split(".")[0] for m in mappings if m.key and m.field.get("filled")} & set(LIST_GROUPS)
+    seen: set[tuple] = set()
+    for m in mappings:
+        if m.field.get("filled") and m.status in (READY, ASK):
+            m.status = KEEP
+        if m.key and m.status in (READY, KEEP):
+            slot = (m.key, m.index, m.part)
+            if m.status == READY and m.key.split(".")[0] in started:
+                m.status, m.note = ASK, "이미 입력한 목록이라 순서를 확정할 수 없음"
+            elif m.status == READY and slot in seen:
+                m.status, m.note = ASK, "같은 항목이 화면에 두 번 나옴"
+            seen.add(slot)
+        if m.status != READY:
+            continue
+        value = m.input_value(master)
+        limit = m.field.get("max_length")
+        if m.key == "person.name_ko" and m.parts > 1 and not value:
+            m.status, m.note = ASK, "성·이름 분리 형식과 마스터의 한글 성을 확인하세요"
+        elif value is None:
+            m.status = NO_DATA
+            group = m.key.split(".")[0]
+            if group in LIST_GROUPS and m.index >= len(master.lists[group]):
+                m.note = "마스터에 더 이상 항목이 없음"
+        elif (m.parts == 1 or m.split_name) and limit and BY_KEY[m.key].kind != "date" and "phone" not in m.key and len(value) > limit:
+            m.status, m.note = ASK, f"원문 {len(value)}자가 제한 {limit}자를 넘음"
+    return mappings, result
+
+
+def missing_rows(mappings: list[Mapping], master: Master) -> list[str]:
+    """폼의 칸이 마스터 항목 수보다 적으면 '추가' 버튼이 필요하다."""
+    out = []
+    for group in LIST_GROUPS:
+        shown = max((m.index + 1 for m in mappings if m.key and m.key.startswith(group + ".")), default=0)
+        if 0 < shown < len(master.lists[group]):
+            out.append(f"{group}: 마스터 {len(master.lists[group])}건, 화면 {shown}칸")
+    return out
+
+
+def summary(mappings: list[Mapping], result: ai.Result) -> str:
+    counts = Counter(m.status for m in mappings)
+    lines = ["  ".join(f"{s} {counts[s]}" for s in (READY, KEEP, ASK, NO_DATA, SKIP))]
+    for u in result.usage:
+        lines.append(f"AI 사용: {u.provider} 입력 {u.input_tokens:,} / 출력 {u.output_tokens:,} 토큰")
+    if not result.usage:
+        lines.append("AI 호출 없음")
+    lines += [f"AI 오류: {e}" for e in result.errors]
+    return "\n".join(lines)
+
+
+def _cell(text: str, limit: int = 50) -> str:
+    text = re.sub(r"\s+", " ", text).replace("|", "\\|")
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def report(scan: dict, mappings: list[Mapping], result: ai.Result, master: Master) -> str:
+    lines = [f"# 매핑 리포트: {scan.get('host', '')}", "", f"스캔 시각: {scan.get('scanned_at', '')}", ""]
+    lines += [summary(mappings, result).replace("\n", "  \n"), ""]
+    if scan.get("blind"):
+        lines += ["> **블라인드 채용 문구가 있습니다.** 학교명 등이 든 내용을 넣어도 되는지 확인하세요.", ""]
+    for status in (ASK, NO_DATA, READY, KEEP, SKIP):
+        rows = [m for m in mappings if m.status == status]
+        if not rows:
+            continue
+        lines += [f"## {status} ({len(rows)})", "", "| 섹션 | 라벨 | 종류 | 연결 항목 | 값 | 근거 |", "|---|---|---|---|---|---|"]
+        for m in rows:
+            f = m.field
+            key = m.key or ""
+            if key.split(".")[0] in LIST_GROUPS:
+                key += f" #{m.index + 1}"
+            if m.parts > 1:
+                key += f" ({m.part + 1}/{m.parts})"
+            value = (m.input_value(master) or "") if m.key and status == READY else ""
+            label = (f["label"] or f["placeholder"] or f["name"] or "(라벨 없음)") + (" *" if f["required"] else "")
+            cells = (" < ".join(f["sections"]), label, f["type"], key, value, m.note)
+            lines.append("| " + " | ".join(_cell(c) for c in cells) + " |")
+        lines.append("")
+    if rows := missing_rows(mappings, master):
+        lines += ["## 칸 추가 필요", "", *(f"- {r}" for r in rows), ""]
+    if scan.get("orphan_labels"):
+        lines += ["## 입력칸을 찾지 못한 라벨", "", "자체 제작 위젯일 수 있습니다.", "",
+                  *(f"- {_cell(t)}" for t in scan["orphan_labels"]), ""]
+    if widgets := [w for w in scan.get("widgets", []) if w["label"]]:
+        lines += ["## 알아보지 못한 클릭 위젯", "", *(f"- {_cell(w['label'])}" for w in widgets), ""]
+    return "\n".join(lines)

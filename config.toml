@@ -1,0 +1,18 @@
+master = "입사지원_마스터.md"
+
+[ai]
+# 구독 로그인된 CLI만 사용한다. API 키는 쓰지 않는다.
+providers = ["claude", "codex"]
+
+# "fallback": 앞의 것부터 시도하고 실패하면 다음 것으로 전환
+# "both":     둘 다 호출해 답이 다르면 직접 확인 요청 (토큰을 더 쓴다)
+mode = "fallback"
+
+claude_model = "opus"
+claude_effort = "low"
+
+# 비워두면 Codex 기본 모델
+codex_model = ""
+codex_effort = "low"
+
+timeout_seconds = 180

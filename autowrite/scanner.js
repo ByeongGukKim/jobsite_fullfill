@@ -1,0 +1,222 @@
+// 화면의 입력칸 구조만 수집한다. 입력된 값은 읽어가지 않고, 비어 있는지 여부만 남긴다.
+// 페이지를 클릭하거나 바꾸지 않는다.
+() => {
+  const FIELD = [
+    'input', 'select', 'textarea', '[contenteditable="true"]', '[role="combobox"]',
+    '[role="radio"]', '[role="checkbox"]', '[aria-haspopup="listbox"]',
+  ].join(',');
+  const HEADING = 'h1,h2,h3,h4,h5,h6,legend,caption,[role="heading"],[class*="title" i],[class*="tit_" i]';
+  const SKIP_TEXT = 'script,style,select,textarea,button,[role="combobox"],[role="listbox"],[contenteditable="true"]';
+  // 일부 채용 사이트는 전역 Map, Set을 순회할 수 없는 자체 구현으로 바꾼다.
+  const IGNORED = ['hidden', 'password', 'submit', 'button', 'image', 'reset', 'search'];
+  const WRAPPER = '[role="combobox"],[aria-haspopup="listbox"]';
+  const EMPTY_CHOICE = /^(-+|선택|선택하세요|선택해\s?주세요|select.*)?$/i;
+  const tidy = (t) => t.replace(/[\u200b-\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim();
+  const UNIT = /^[\s\d년월일시분/~.,:@()*\-–—+]*$/;
+
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    const s = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+  };
+  const textOf = (node) => {
+    if (!node) return '';
+    if (node.nodeType === Node.TEXT_NODE) return tidy(node.textContent);
+    if (node.nodeType !== Node.ELEMENT_NODE || node.matches(SKIP_TEXT)) return '';
+    return tidy([...node.childNodes].map(textOf).filter(Boolean).join(' '));
+  };
+  const usable = (t) => t && t.length <= 120 && !UNIT.test(t);
+  const hasField = (n) => n.nodeType === Node.ELEMENT_NODE && (n.matches(FIELD) || !!n.querySelector(FIELD));
+
+  const ids = new WeakMap();
+  let nextId = 1;
+  const idOf = (node) => {
+    if (!ids.has(node)) ids.set(node, nextId++);
+    return ids.get(node);
+  };
+  const hit = (node, text, scope = '') => ({ text, node, group: idOf(node) + scope });
+
+  const tableLabel = (el) => {
+    const cell = el.closest('td,dd');
+    if (!cell) return null;
+    if (cell.tagName === 'DD') {
+      let p = cell.previousElementSibling;
+      while (p && p.tagName !== 'DT') p = p.previousElementSibling;
+      return p && usable(textOf(p)) ? hit(p, textOf(p)) : null;
+    }
+    const row = cell.closest('tr');
+    let p = cell.previousElementSibling;
+    while (p && p.tagName !== 'TH') p = p.previousElementSibling;
+    if (p && usable(textOf(p))) return hit(p, textOf(p));
+    const head = cell.closest('table')?.tHead?.rows;
+    const th = head?.[head.length - 1]?.cells[cell.cellIndex];
+    return th && usable(textOf(th)) ? hit(th, textOf(th), ':' + row.rowIndex) : null;
+  };
+  const nearbyLabel = (el) => {
+    let node = el;
+    for (let depth = 0; depth < 6 && node && node !== document.body; depth++, node = node.parentElement) {
+      for (let p = node.previousSibling; p; p = p.previousSibling) {
+        if (hasField(p)) continue;
+        const t = textOf(p);
+        if (usable(t)) return hit(p, t);
+      }
+    }
+    return null;
+  };
+  const ownLabel = (el) => {
+    const refs = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+      .map((id) => document.getElementById(id)).filter(Boolean);
+    const refText = refs.map(textOf).join(' ').trim();
+    if (usable(refText)) return hit(refs[0], refText);
+    for (const l of el.labels || []) if (usable(textOf(l))) return hit(l, textOf(l));
+    const aria = el.getAttribute('aria-label');
+    return usable(aria) ? hit(el, aria.trim()) : null;
+  };
+  // 드롭다운은 바깥 상자가 아니라 안쪽 input에 라벨이 붙어 있는 경우가 많다
+  const innerInput = (el) => (el.matches(WRAPPER) && el.tagName !== 'INPUT' ? el.querySelector('input:not([type="hidden"])') : null);
+  const labelOf = (el) => {
+    const inner = innerInput(el);
+    return ownLabel(el) || (inner && ownLabel(inner)) || tableLabel(el) || nearbyLabel(el);
+  };
+  const choiceFilled = (el) => {
+    const copy = el.cloneNode(true);
+    copy.querySelectorAll('label,[role="listbox"],svg,i,legend').forEach((n) => n.remove());
+    const value = el.tagName === 'INPUT' ? el.value : innerInput(el)?.value || '';
+    return !EMPTY_CHOICE.test(tidy(copy.textContent)) || !EMPTY_CHOICE.test(tidy(value));
+  };
+  // 날짜 값 자체는 내보내지 않고 구분 기호가 든 형식만 남긴다
+  const dateFormat = (el) => {
+    const m = /^\d{4}([.\-/])\d{2}(\1\d{2})?$/.exec(el.value || '');
+    return m ? `YYYY${m[1]}MM${m[2] ? m[1] + 'DD' : ''}` : '';
+  };
+
+  const sectionsOf = (el, label) => {
+    const out = [];
+    const push = (t) => { if (usable(t) && t.length <= 40 && t !== label && !out.includes(t)) out.push(t); };
+    for (let node = el; node && node !== document.body && out.length < 3; node = node.parentElement) {
+      const own = [...node.children].find((c) => c.matches('legend,caption'));
+      if (own) push(textOf(own));
+      for (let p = node.previousElementSibling; p; p = p.previousElementSibling) {
+        if (hasField(p)) continue;
+        const heads = p.matches(HEADING) ? [p] : [...p.querySelectorAll(HEADING)];
+        if (heads.length) { push(textOf(heads[heads.length - 1])); break; }
+      }
+    }
+    return out;
+  };
+  const selectorOf = (el) => {
+    if (el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1) return '#' + CSS.escape(el.id);
+    const path = [];
+    for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
+      if (n !== el && n.id && document.querySelectorAll('#' + CSS.escape(n.id)).length === 1) {
+        path.unshift('#' + CSS.escape(n.id));
+        break;
+      }
+      const same = n.parentElement ? [...n.parentElement.children].filter((c) => c.tagName === n.tagName) : [n];
+      path.unshift(n.tagName.toLowerCase() + (same.length > 1 ? `:nth-of-type(${same.indexOf(n) + 1})` : ''));
+    }
+    return path.join(' > ');
+  };
+  const typeOf = (el) => {
+    const role = el.getAttribute('role');
+    if (el.tagName === 'SELECT') return 'select';
+    if (el.tagName === 'TEXTAREA' || el.isContentEditable) return 'textarea';
+    if (role === 'radio' || role === 'checkbox') return role;
+    if (role === 'combobox' || el.getAttribute('aria-haspopup') === 'listbox') return 'combobox';
+    return ['radio', 'checkbox', 'file', 'date', 'month', 'email', 'tel', 'number'].includes(el.type) ? el.type : 'text';
+  };
+  const base = (el, type, label) => ({
+    type,
+    label: label?.text || '',
+    label_group: label ? String(label.group) : '',
+    sections: sectionsOf(el, label?.text || ''),
+    placeholder: el.getAttribute('placeholder') || '',
+    name: el.getAttribute('name') || '',
+    selector: selectorOf(el),
+    max_length: el.maxLength > 0 ? el.maxLength : null,
+    required: !!el.required || el.getAttribute('aria-required') === 'true'
+      || /\*|필수/.test(label?.node?.textContent || '')
+      || !!label?.node?.matches?.('[class*="required" i],[class*="essential" i]'),
+    disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true' || !!innerInput(el)?.disabled,
+    readonly: type !== 'combobox' && !!el.readOnly,
+    searchable: type === 'combobox' && !!(el.tagName === 'INPUT' ? !el.readOnly : innerInput(el) && !innerInput(el).readOnly),
+    value_format: dateFormat(el),
+    options: [],
+  });
+
+  const fields = [];
+  const radios = Object.create(null);
+  const used = [];
+  for (const el of document.querySelectorAll(FIELD)) {
+    if (el.tagName === 'INPUT' && IGNORED.includes(el.type)) continue;
+    if (el.parentElement?.closest(WRAPPER + ',[role="radio"],[role="checkbox"],[role="listbox"]')) continue;
+    const type = typeOf(el);
+    const styled = ['radio', 'checkbox', 'file'].includes(type);
+    if (!visible(el) && !(styled && [...(el.labels || []), el.parentElement].some((l) => l && visible(l)))) continue;
+
+    if (type === 'radio') {
+      const container = el.closest('[role="radiogroup"],fieldset') || el.parentElement.parentElement || el.parentElement;
+      const key = el.name ? 'name:' + el.name : 'box:' + idOf(container);
+      const option = ownLabel(el)?.text || textOf(el) || textOf(el.nextSibling) || '';
+      const checked = !!el.checked || el.getAttribute('aria-checked') === 'true';
+      const group = radios[key] ??= { first: el, options: [], checked: false };
+      group.options.push(option);
+      group.checked = group.checked || checked;
+      if (group.options.length === 1) fields.push({ radioKey: key });
+      continue;
+    }
+    const label = labelOf(el);
+    if (label) used.push(label.node);
+    const f = base(el, type, label);
+    if (type === 'select') f.options = [...el.options].map((o) => o.text.trim()).filter(Boolean).slice(0, 60);
+    f.filled = type === 'checkbox' ? !!el.checked || el.getAttribute('aria-checked') === 'true'
+      : type === 'select' ? el.selectedIndex > 0
+      : type === 'combobox' ? choiceFilled(el)
+      : !!(el.value || (el.isContentEditable && el.textContent.trim()));
+    fields.push(f);
+  }
+  const resolved = fields.map((f) => {
+    if (!f.radioKey) return f;
+    const { first, options, checked } = radios[f.radioKey];
+    const box = first.closest('[role="radiogroup"],fieldset');
+    const legend = box && [...box.children].find((c) => c.tagName === 'LEGEND');
+    let label = (box && ownLabel(box)) || (legend && usable(textOf(legend)) && hit(legend, textOf(legend))) || tableLabel(first);
+    for (let n = first.closest('label') || first; !label && n && n !== document.body; n = n.parentElement) {
+      for (let p = n.previousSibling; p; p = p.previousSibling) {
+        const t = hasField(p) ? '' : textOf(p);
+        if (usable(t) && !options.includes(t)) { label = hit(p, t); break; }
+      }
+    }
+    if (label) used.push(label.node);
+    return { ...base(first, 'radio', label), options, filled: checked };
+  });
+
+  // 입력칸과 연결하지 못한 라벨: 자체 제작 위젯을 놓쳤는지 진단하는 용도
+  const orphans = [...document.querySelectorAll('label,th,dt')]
+    .filter((n) => visible(n) && !n.querySelector(FIELD) && !n.control && !used.some((u) => u === n || u.contains?.(n) || n.contains(u)))
+    .map(textOf).filter((t) => usable(t) && t.length <= 40);
+  const addButtons = [...document.querySelectorAll('button,a[role="button"],a[href="#"],a[href^="javascript"]')]
+    .filter((b) => visible(b) && /추가/.test(b.textContent)).map((b) => ({
+      text: b.textContent.replace(/\s+/g, ' ').trim().slice(0, 40), sections: sectionsOf(b, ''), selector: selectorOf(b),
+    }));
+  // 표준 속성이 없어 입력칸으로 알아보지 못한 클릭 위젯의 뼈대. 글자는 남기지 않는다.
+  const skeleton = (n, depth = 0) => {
+    const attrs = [...n.attributes].filter((a) => /^(class|role|type|aria-[a-z]+|data-testid|tabindex)$/.test(a.name) && !/label$/.test(a.name))
+      .map((a) => `${a.name}="${a.value.slice(0, 60)}"`).join(' ');
+    const kids = depth < 3 ? [...n.children].slice(0, 6).map((c) => skeleton(c, depth + 1)).join('') : '';
+    return `<${n.tagName.toLowerCase()}${attrs ? ' ' + attrs : ''}>${kids}`;
+  };
+  const clickable = (n) => getComputedStyle(n).cursor === 'pointer' || n.hasAttribute('tabindex');
+  const widgets = [...document.querySelectorAll('div,span,button,ul')]
+    .filter((n) => visible(n) && clickable(n) && !(n.parentElement && clickable(n.parentElement))
+      && !hasField(n) && !n.closest(`${FIELD},label,a,nav,header,footer`)
+      && !/추가|삭제|저장|제출|이전|다음|로그아웃/.test(n.textContent))
+    .slice(0, 40).map((n) => ({ label: nearbyLabel(n)?.text.slice(0, 40) || '', sections: sectionsOf(n, ''), html: skeleton(n).slice(0, 600) }));
+  return {
+    fields: resolved,
+    widgets,
+    orphan_labels: orphans.filter((t, i) => orphans.indexOf(t) === i).slice(0, 60),
+    add_buttons: addButtons.slice(0, 40),
+    blind: /블라인드/.test(document.body?.innerText || ''),
+  };
+}

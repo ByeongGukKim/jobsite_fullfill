@@ -1,0 +1,40 @@
+# 개인정보: 절대 커밋하지 않는다
+입사지원_마스터.md
+data/
+tests/
+
+.venv/
+__pycache__/
+.pytest_cache/
+
+*.md
+!README.md
+
+# 비밀값 (API 키, 토큰 등)
+.env
+.env.*
+*.pem
+*.key
+
+# Python 빌드/도구 캐시
+venv/
+env/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# 로그
+*.log
+
+# 에디터 / OS
+.vscode/
+.idea/
+.claude/settings.local.json
+Thumbs.db
+desktop.ini
+.DS_Store

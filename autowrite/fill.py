@@ -85,6 +85,8 @@ def _fill(frame: Frame, m: Mapping, value: str, formats: list[str]) -> str:
         return _radio(frame, target, m, value)
     if field["type"] == "buttons":
         return _buttons(frame, m, value)
+    if field["type"] == "menu":
+        return _menu(target, m, value)
     if field["type"] == "select":
         return _select(target, m, value)
     if field["type"] == "combobox":
@@ -182,7 +184,7 @@ def button_looks(frame: Frame, field: dict) -> list[str]:
 def _buttons(frame: Frame, m: Mapping, value: str) -> str:
     field = m.field
     before = button_looks(frame, field)
-    if len(set(before)) > 1 or before[0].startswith("on|"):
+    if (len(set(before)) > 1 or before[0].startswith("on|")) and not field.get("site_default"):
         raise Manual("이미 값이 있어 건드리지 않음")
     index = _pick(m, value, field["options"])
     button = frame.locator(field["button_selectors"][index])
@@ -195,6 +197,46 @@ def _buttons(frame: Frame, m: Mapping, value: str) -> str:
     if after[index] == before[index] or any(after[i] == after[index] for i in range(len(after)) if i != index):
         raise Manual("선택이 유지됐는지 확인하지 못함")
     return field["options"][index]
+
+
+_MENU_OPTION = 'li button[type="button"], [role="option"], [role="menuitem"]'
+
+
+def _menu(target: Locator, m: Mapping, value: str) -> str:
+    """안내 문구가 적힌 버튼을 눌러 새로 나타난 목록에서만 고른다."""
+    page = target.page
+    text = "".join(target.inner_text().split())
+    if not text.rstrip(".").endswith("선택해주세요"):
+        raise Manual("이미 값이 있어 건드리지 않음")
+    target.evaluate("""(b, args) => {
+      b.dataset.awMenu = args[0];
+      const shown = e => e.offsetWidth > 0 && e.offsetHeight > 0;
+      const old = [...document.querySelectorAll(args[1])].filter(shown);
+      window.__awMenu = () => [...document.querySelectorAll(args[1])].filter(e => shown(e) && !old.includes(e));
+    }""", [m.field["label"], _MENU_OPTION])
+    target.click(timeout=TIMEOUT)
+    try:
+        options: list[str] = []
+        for _ in range(15):
+            page.wait_for_timeout(200)
+            options = target.evaluate("() => window.__awMenu().map(e => e.innerText.trim())")
+            if options:
+                break
+        else:
+            raise Manual("선택지 목록을 읽지 못함")
+        index = _pick(m, value, options)
+        option = target.evaluate_handle("(b, i) => window.__awMenu()[i]", index).as_element()
+        if option is None or option.inner_text().strip() != options[index]:
+            raise Manual("선택지 목록이 바뀜")
+        option.click(timeout=TIMEOUT)
+        page.wait_for_timeout(300)
+    except (Error, Manual):
+        if target.evaluate("() => window.__awMenu().length"):
+            target.click(timeout=TIMEOUT)  # 같은 버튼을 다시 눌러 목록을 닫는다
+        raise
+    if "".join(target.inner_text().split()) != "".join(options[index].split()):
+        raise Manual("선택이 유지됐는지 확인하지 못함")
+    return options[index]
 
 
 def _combobox(frame: Frame, target: Locator, m: Mapping, value: str) -> str:

@@ -8,16 +8,16 @@ from collections import Counter
 from pathlib import Path
 
 from . import ai
-from .catalog import BY_KEY, LIST_GROUPS, activity_context
-from .mapper import Mapping, assign_indexes, map_fields, signature, school_date_parts
+from .catalog import BY_KEY, LIST_GROUPS, activity_context, groups_of
+from .mapper import Mapping, assign_indexes, map_fields, normalize, signature, school_date_parts
 from .master import Master
 
 READY, ASK, NO_DATA, KEEP, SKIP = "입력 가능", "확인 필요", "데이터 없음", "이미 입력됨", "대상 아님"
-_SKIP_NOTES = {"essay": "자기소개서", "consent": "동의 항목은 직접 확인", "file": "첨부파일", "section": "마스터에 없는 종류", "dependent": "비대상이라 불필요"}
+_SKIP_NOTES = {"essay": "자기소개서", "consent": "동의 항목은 직접 확인", "file": "첨부파일", "section": "마스터에 없는 종류", "dependent": "해당하지 않아 불필요"}
 # 해당자만 채우는 부속 칸. 마스터에서 비대상이 확실하면 확인할 필요가 없다.
 _DEPENDENT = (
     (re.compile(r"보훈.*(번호|종류|관계|비율|등급|증명)"), "person.veteran", {"비대상"}),
-    (re.compile(r"장애.*(번호|종류|정도|등급|년도|연도|증명)"), "person.disability", {"비대상"}),
+    (re.compile(r"장애.*(번호|종류|유형|정도|등급|년도|연도|증명)"), "person.disability", {"비대상"}),
     (re.compile(r"(면제|미필).*사유"), "military.status", {"군필"}),
 )
 _PII = (
@@ -25,6 +25,11 @@ _PII = (
     re.compile(r"01\d[-.\s]?\d{3,4}[-.\s]?\d{4}"),
     re.compile(r"\d{6}\s*-\s*\d{7}"),
 )
+
+
+def _either_school(key):
+    group, _, name = key.partition(".")
+    return group in ("highschool", "univ") and all(f"{g}.{name}" in BY_KEY for g in ("highschool", "univ"))
 
 
 def redact(scan: dict, master: Master) -> dict:
@@ -47,6 +52,12 @@ def redact(scan: dict, master: Master) -> dict:
 
 
 def _not_needed(m: Mapping, master: Master) -> bool:
+    if m.key in ("univ.double_major", "univ.minor") and master.value(m.key) == "없음":
+        return True
+    # 해당자만 'Y'를 고르는 칸은 비워 두는 것이 '비해당'이다
+    if (m.key == "univ.transfer" and m.field["type"] == "select" and master.value(m.key) == "비해당"
+            and [o for o in m.field["options"] if o != "선택"] == ["Y"]):
+        return True
     text = re.sub(r"\s", "", m.field["label"] + m.field["placeholder"])
     return any(p.search(text) and master.value(key) in values for p, key, values in _DEPENDENT)
 
@@ -117,6 +128,10 @@ def judge(scan: dict, master: Master, store: Store, config: dict, use_ai: bool, 
         if (m.status == READY and m.field.get("edu_search") and m.field.get("school_group")
                 and m.key and m.key.split(".")[0] == m.field["school_group"]):
             m.sure = True
+        # 어느 학교의 칸인지 화면에서 확인되지 않으면 AI의 추측으로 넣지 않는다. 고교 칸에 대학 정보가 들어갈 수 있다.
+        if (not decided and not m.sure and m.status == READY and m.key and _either_school(m.key)
+                and not m.field.get("school_group") and len(groups_of(m.field["sections"]) & {"highschool", "univ"}) != 1):
+            m.key, m.status, m.note = None, ASK, "고등학교인지 대학교인지 구별되지 않음"
         # AI도 제목이 불분명한 경력란을 활동란으로 오인할 수 있다.
         if not decided and m.key and m.key.startswith("activity.") and not activity_context(m.field):
             m.key, m.status, m.note = None, ASK, "개인 활동 구역인지 확인 필요"
@@ -130,6 +145,10 @@ def judge(scan: dict, master: Master, store: Store, config: dict, use_ai: bool, 
                not in (own_rows or ())} & set(LIST_GROUPS)
     seen: set[tuple] = set()
     for m in mappings:
+        # 일부 사이트는 병역을 '비대상'으로 미리 골라 둔다. 군필자가 그대로 두면 잘못 제출된다.
+        if (m.key == "military.status" and m.field["type"] == "buttons" and m.status == READY
+                and master.value("military.status") == "군필" and normalize(m.field.get("selected", "")) == "비대상"):
+            m.field["filled"], m.field["site_default"] = False, True
         if m.field.get("filled") and m.status in (READY, ASK):
             m.status = KEEP
         if m.status == READY and (m.field.get("disabled") or m.field.get("readonly")):

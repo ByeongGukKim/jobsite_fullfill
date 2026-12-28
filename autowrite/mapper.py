@@ -32,6 +32,9 @@ class Mapping:
     status: str = ""
     note: str = ""
     split_name: bool = False
+    region: str | None = None  # 동명 학교를 구별할 때 쓰는 마스터의 소재지
+    picked: object = None  # 검색 목록에서 고른 뒤 입력칸 대신 이름표가 남는 상자
+    track: str | None = None  # 전공 검색창에서 먼저 골라야 하는 계열
 
     def input_value(self, master: Master) -> str | None:
         if self.key == "person.name_ko" and self.parts > 1:
@@ -57,7 +60,9 @@ def variants(text: str) -> list[str]:
 
 def _hint(placeholder: str) -> list[str]:
     """안내 문구가 항목 이름 자체일 때("상세 주소를 입력해주세요") 그 이름."""
-    return [re.sub(r"(?:을|를)?입력(?:해)?(?:주세요|하세요)$", "", v) for v in variants(placeholder)]
+    names = [re.sub(r"(?:을|를)?(?:입력|검색)(?:해)?(?:주세요|하세요)$", "", v) for v in variants(placeholder)]
+    # "1번째 대학교 학점"처럼 몇 번째 행인지 앞에 붙인 안내 문구
+    return [re.sub(r"^\d+번째(?:고등학교|전문대학|대학교|대학원|외국어)?(?=.)", "", v) for v in names]
 
 
 def signature(field: dict) -> str:
@@ -78,7 +83,7 @@ def _assign_parts(fields: list[dict]) -> None:
     groups: dict[tuple, list[dict]] = defaultdict(list)
     for field in fields:
         field["part"], field["parts"] = 0, 1
-        if field["label_group"] and field["type"] not in ("checkbox", "radio", "file", "textarea", "buttons"):
+        if field["label_group"] and field["type"] not in ("checkbox", "radio", "file", "textarea", "buttons", "menu"):
             groups[(field.get("frame", 0), field["label_group"])].append(field)
     for members in groups.values():
         for n, field in enumerate(members):
@@ -179,6 +184,8 @@ def _skip_reason(field: dict) -> str | None:
         return "section"
     if field["type"] == "file":
         return "file"
+    if re.search(r"한문|한자", field["label"]):
+        return "section"  # 한글 이름을 한자 이름 칸에 넣지 않는다
     if field["type"] == "checkbox" and _CONSENT.search(field["label"]):
         return "consent"
     if field["type"] == "textarea" and _ESSAY.search(" ".join([field["label"], *field["sections"]])):

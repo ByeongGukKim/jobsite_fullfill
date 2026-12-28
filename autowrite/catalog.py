@@ -69,7 +69,7 @@ KEYS: tuple[Key, ...] = (
     _k("univ.graduate_date", "date", "대학교 졸업일", "졸업일 졸업예정년월 졸업예정일 졸업년월 졸업연월 졸업일자 졸업년도"),
     _k("univ.day_night", "choice", "대학교 주간/야간", "주야구분 주야간 주간야간"),
     _k("univ.major", "text", "주전공", "주전공 전공 전공명 주전공명 학과 학과명 전공학과"),
-    _k("univ.double_major", "text", "복수전공 이름", "복수전공 복수전공명 이중전공"),
+    _k("univ.double_major", "text", "복수전공 이름", "복수전공 복수전공명 이중전공 복수이중전공"),
     _k("univ.minor", "text", "부전공 이름", "부전공 부전공명"),
     _k("univ.transfer", "choice", "편입 여부", "편입여부 편입 편입구분"),
     _k("univ.gpa", "text", "전체 평점(취득)", "전체평점 평점 학점 평균평점 평균학점 총평점 성적 졸업평점 취득평점 전체학점"),

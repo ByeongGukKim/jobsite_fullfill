@@ -17,8 +17,9 @@ from .progress import Stage, control_id, write_report
 from .review import ASK, READY, Store, judge, redact
 from .values import candidates, same
 from .widgets import expand_certificates, fill_widget, special
-from .schools import expand_school
+from .schools import SCHOOLS, expand_school
 
+_EXPIRED = re.compile(r"(?:세션|로그인)(?:이|\s*시간이)?\s*만료\s*(?:되었|됐|되어)")
 _NEXT = r"다음(?:단계|페이지|으로)?|next(?:step)?"
 _FINAL = re.compile(r"최종제출|지원서제출|지원완료|제출하기|^제출$|접수완료|submit|finish|finalize", re.I)
 _EXCLUDE = re.compile(r"동의|약관|비밀번호|본인인증|인증코드|인증번호|보안문자|로그인|주민등록|password|captcha|otp|consent|agree|termsOfUse", re.I)
@@ -40,6 +41,8 @@ def _check_page(page, guard):
     for frame in page.frames:
         if frame.locator('input[type=password]:visible, [autocomplete=one-time-code]:visible').count():
             raise Stop("로그인·인증 화면에서는 직접 진행하세요")
+        if frame.get_by_text(_EXPIRED).locator("visible=true").count():
+            raise Stop("로그인이 만료됐습니다. 다시 로그인한 뒤 실행하세요")
         if frame.locator('[role=dialog]:visible,dialog:visible,[aria-modal=true]:visible').count():
             raise Stop("열려 있는 팝업을 먼저 확인하세요")
 
@@ -95,7 +98,9 @@ def _attempt(page, m, value, mappings, method):
     kind = special(m)
     formats = [x.field["value_format"] for x in mappings if x.field.get("value_format")]
     if kind:
-        fill_widget(frame, m, value, kind)
+        value = fill_widget(frame, m, value, kind) or value
+        if m.picked:
+            return value
     elif method == "type":
         _text(target, m, value, formats, sequential=True)
     else:
@@ -113,7 +118,13 @@ def _verify(page, stage, done):
     for key, (master_key, value) in list(done.items()):
         m = stage.fields[key]
         reason = ""
-        if key not in stage.current:
+        if m.picked:
+            try:
+                if not (m.picked.evaluate("e=>e.isConnected") and value in m.picked.inner_text().split("\n")):
+                    reason = "골라 둔 검색 결과가 사라짐"
+            except Error:
+                reason = "입력 결과를 다시 읽지 못함"
+        elif key not in stage.current:
             reason = "입력한 칸이 사라짐"
         elif not m.field["filled"]:
             reason = "입력한 값이 지워짐"
@@ -263,6 +274,9 @@ def _stage(page, guard, master, store, config, provider, stage):
         key = control_id(m)
         stage.attempts[key] += 1
         settled = False
+        if m.key in SCHOOLS:
+            m.region = master.value(m.key.split(".")[0] + ".region")
+        m.track = master.major_tracks.get(m.key)
         try:
             actual = _attempt(page, m, m.input_value(master), mappings, retries.get(key))
         except (Manual, Error, Stop) as exc:

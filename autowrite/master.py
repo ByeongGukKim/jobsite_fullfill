@@ -58,6 +58,7 @@ class Master:
     scalars: dict[str, str | None] = field(default_factory=dict)
     lists: dict[str, list[dict[str, str | None]]] = field(default_factory=dict)
     surname_ko: str | None = None
+    major_tracks: dict[str, str | None] = field(default_factory=dict)  # 전공 검색창에서 고르는 계열
 
     def korean_name_parts(self) -> tuple[str, str] | None:
         full = self.value("person.name_ko") or ""
@@ -141,6 +142,9 @@ def parse(text: str) -> Master:
             rows = _rows(body)
             if title == "인적사항":
                 master.surname_ko = next((_value(r[1]) for r in rows if len(r) > 1 and r[0] == "한글 성"), None)
+            if title == "대학교":
+                tracks = {"주전공 계열": "univ.major", "복수전공 계열": "univ.double_major"}
+                master.major_tracks = {tracks[r[0]]: _value(r[1]) for r in rows if len(r) > 1 and r[0] in tracks}
             values = {
                 _TABLES[title][row[0]]: _value(row[1])
                 for row in rows if len(row) > 1 and row[0] in _TABLES[title]

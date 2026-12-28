@@ -54,7 +54,9 @@
   };
   const nearbyLabel = (el) => {
     let node = el;
-    for (let depth = 0; depth < 6 && node && node !== document.body; depth++, node = node.parentElement) {
+    // 달력 칸은 겉상자가 여러 겹이라 라벨이 더 멀리 있다
+    const limit = /^YYYY/.test(el.getAttribute('placeholder') || '') ? 9 : 6;
+    for (let depth = 0; depth < limit && node && node !== document.body; depth++, node = node.parentElement) {
       for (let p = node.previousSibling; p; p = p.previousSibling) {
         if (hasField(p)) continue;
         const t = textOf(p);
@@ -92,8 +94,8 @@
 
   const sectionsOf = (el, label) => {
     const out = [];
-    const push = (t) => { if (usable(t) && t.length <= 40 && t !== label && !out.includes(t)) out.push(t); };
-    const school = /^(고등학교|고교|대학교|전문대학|대학원|대학)(?:\s*(?:학력|정보|사항|\d+))?$/;
+    const push = (raw) => { const t = raw.replace(/^[-–·•]\s*/, ''); if (usable(t) && t.length <= 40 && t !== label && !out.includes(t)) out.push(t); };
+    const school = /^(?:[-–·•]\s*)?(고등학교|고교|대학교|전문대학|대학원|대학)(?:\s*(?:학력|정보|사항|\d+))?$/;
     const row = el.closest('tr');
     if (row) {
       for (const th of row.querySelectorAll('th')) {
@@ -168,6 +170,8 @@
     readonly: type !== 'combobox' && (!!el.readOnly || el.getAttribute('aria-readonly') === 'true'),
     searchable: type === 'combobox' && !!(el.tagName === 'INPUT' ? !el.readOnly : innerInput(el) && !innerInput(el).readOnly),
     value_format: dateFormat(el),
+    // 글자를 친 뒤 뜨는 목록에서 골라야 등록되는 칸
+    pick: type === 'text' && !el.readOnly && /검색\s?(?:해\s?주세요|하세요)/.test(el.getAttribute('placeholder') || ''),
     options: [],
   });
 
@@ -230,11 +234,12 @@
 
   // 라디오 대신 일반 버튼을 나란히 둔 선택지. 저장·이동 버튼과 섞이지 않게 정해진 라벨에서만 찾는다.
   const CHOICE_LABEL = /^(병역|군필|보훈|장애|국적|성별|내외국인|주야)/;
-  const NOT_CHOICE = /추가|삭제|저장|제출|이전|다음|검색|찾기|등록|업로드|첨부|닫기|취소|확인|동의|수정/;
+  const NOT_CHOICE = /추가|삭제|저장|제출|이전|다음|검색|찾기|등록|업로드|첨부|닫기|취소|확인|동의|수정|개월/;
+  const PROMPT = /^(.{0,20}?)(?:을|를)?\s*선택해\s?주세요\.?$/;
   const groups = [];
   for (const b of document.querySelectorAll('button[type="button"]')) {
     const text = tidy(b.textContent);
-    if (!visible(b) || !text || text.length > 40 || NOT_CHOICE.test(text) || b.matches(FIELD)
+    if (!visible(b) || !text || text.length > 40 || NOT_CHOICE.test(text) || PROMPT.test(text) || b.dataset.awMenu || b.matches(FIELD)
       || b.closest('a,nav,header,footer,[role="dialog"],[role="listbox"],[role="combobox"],[role="tablist"]')) continue;
     const label = nearbyLabel(b);
     if (!label || !CHOICE_LABEL.test(label.text.replace(/\s/g, ''))) continue;
@@ -246,11 +251,25 @@
     if (buttons.length < 2 || buttons.length > 8) continue;
     used.push(label.node);
     const looks = buttons.map(lookOf);
+    const on = buttons.filter(pressed);
+    const odd = buttons.filter((b, i) => looks.filter((l) => l === looks[i]).length === 1);
+    const chosen = on.length ? on : buttons.length > 2 ? odd : [];
     resolved.push({
       ...base(buttons[0], 'buttons', label), placeholder: '',
       options: buttons.map((b) => tidy(b.textContent)), button_selectors: buttons.map(selectorOf),
+      selected: chosen.length === 1 ? tidy(chosen[0].textContent) : '',
       disabled: buttons.every((b) => b.disabled), filled: looks.some((l) => l !== looks[0]) || buttons.some(pressed),
     });
+  }
+
+  // 누르면 목록이 열리는 버튼. 고른 뒤에는 안내 문구가 사라지므로 도구가 남긴 표시로 같은 칸을 알아본다.
+  for (const b of document.querySelectorAll('button[type="button"]')) {
+    const prompt = PROMPT.exec(tidy(b.textContent));
+    if (!visible(b) || (!prompt && !b.dataset.awMenu) || b.matches(FIELD) || b.closest(`a,${WRAPPER},[role="listbox"],[role="dialog"]`)) continue;
+    const near = nearbyLabel(b);
+    const text = b.dataset.awMenu || prompt[1] || near?.text || '';
+    if (!text) continue;
+    resolved.push({ ...base(b, 'menu', { text, node: near?.node, group: idOf(b) }), placeholder: '', filled: !prompt });
   }
 
   // 입력칸과 연결하지 못한 라벨: 자체 제작 위젯을 놓쳤는지 진단하는 용도
@@ -258,8 +277,11 @@
     .filter((n) => visible(n) && !n.querySelector(FIELD) && !n.control && !used.some((u) => u === n || u.contains?.(n) || n.contains(u)))
     .map(textOf).filter((t) => usable(t) && t.length <= 40);
   const buttonText = b => tidy((b.tagName === 'INPUT' ? b.value : b.textContent) || b.getAttribute('aria-label') || b.title || '');
+  // "+ 고등학교"처럼 아이콘과 학교 구분만 있는 추가 버튼. 이미 칸이 펼쳐진 구역에서는 또 추가하지 않는다.
+  const addsSchool = (b) => b.matches('button[type=button]') && b.querySelector('svg,i,img') && !hasField(b.parentElement)
+    && /^\+?(고등학교|대학교)\*?$/.test(buttonText(b).replace(/\s/g, '')) && sectionsOf(b, '').some((t) => /^학력/.test(t));
   const addButtons = [...document.querySelectorAll('button,input[type=button],a[role="button"],a[href="#"],a[href^="javascript"]')]
-    .filter((b) => visible(b) && /추가/.test(buttonText(b))).map((b) => ({
+    .filter((b) => visible(b) && (/추가/.test(buttonText(b)) || addsSchool(b))).map((b) => ({
       text: buttonText(b).slice(0, 40), sections: sectionsOf(b, ''), selector: selectorOf(b),
     }));
   // 표준 속성이 없어 입력칸으로 알아보지 못한 클릭 위젯의 뼈대. 글자는 남기지 않는다.

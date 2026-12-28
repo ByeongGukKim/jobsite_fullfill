@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import re
 
+from playwright.sync_api import Error
+
 from .catalog import BY_KEY, groups_of
-from .guard import Stop, click_button
+from .guard import LOOKUPS, Stop, click_button
 from .review import ASK, READY
 from .schools import MAJORS, SCHOOLS, lookup
 from .values import same
@@ -13,6 +15,8 @@ from .values import same
 
 def special(m):
     f = m.field
+    if f.get("pick") and m.key and m.status == READY and not f["filled"] and not f["disabled"] and m.parts == 1:
+        return "pick"
     if not m.key or not m.sure or f["filled"] or f["disabled"] or m.parts != 1:
         return None
     if (m.key in SCHOOLS | MAJORS and not f["searchable"] and
@@ -41,9 +45,57 @@ def _single_option(scope, value):
     items.first.click(timeout=2000)
 
 
+def _pick(frame, m, value):
+    """검색어를 치면 뜨는 목록에서 고른다. 고르지 못한 글자는 등록되지 않으므로 지운다."""
+    field = frame.locator(m.field["selector"])
+    if field.count() != 1 or field.input_value() or not value.isprintable():
+        raise Stop("검색 칸의 상태가 달라졌습니다")
+    page, el = frame.page, field.element_handle()
+    around = [el.evaluate_handle("(e,n)=>{while(n--&&e.parentElement)e=e.parentElement;return e}", n).as_element()
+              for n in range(1, 10)]
+    items = frame.locator("li button[type=button]:visible, [role=option]:visible")
+    before = items.element_handles()
+    # 이미 떠 있던 목록은 세지 않는다
+    texts = "(els,old)=>els.map(e=>old.includes(e)?null:e.innerText.trim())"
+    LOOKUPS.add(page.context)
+    try:
+        field.fill(value, timeout=2000)
+        previous, rows = None, []
+        for _ in range(14):
+            page.wait_for_timeout(400)
+            rows = items.evaluate_all(texts, before)
+            if any(rows) and rows == previous:
+                break
+            previous = rows
+        named = [i for i, t in enumerate(rows) if t and re.fullmatch(re.escape(value) + r"(\s*[(\[].*)?", t)]
+        if len(named) != 1 or rows[named[0]] != value:
+            raise Stop("검색 결과에 같은 이름이 여러 건이거나 정확히 일치하는 것이 없습니다")
+        items.nth(named[0]).click(timeout=2000)
+        for _ in range(15):
+            page.wait_for_timeout(100)
+            if el.evaluate("e=>e.isConnected"):
+                if el.input_value() == value and not any(items.evaluate_all(texts, before)):
+                    return value
+                continue
+            box = next((a for a in around if a.evaluate("e=>e.isConnected")), None)
+            if box and value in box.inner_text().split("\n"):
+                m.picked = box  # 고르면 입력칸이 이름표로 바뀌는 사이트. 이후에는 이 상자의 글자로 확인한다
+                return value
+        raise Stop("고른 검색 결과가 등록되지 않았습니다")
+    except (Stop, Error):
+        if el.evaluate("e=>e.isConnected"):
+            field.fill("", timeout=1500)
+            field.press("Escape")
+        raise
+    finally:
+        LOOKUPS.discard(page.context)
+
+
 def fill_widget(frame, m, value, kind):
+    if kind == "pick":
+        return _pick(frame, m, value)
     if kind == "school":
-        return lookup(frame, m, value)
+        return lookup(frame, m, value)  # 캠퍼스가 붙은 이름을 고를 수 있어 실제로 고른 이름을 돌려준다
     el = frame.locator(m.field["selector"])
     if el.count() != 1 or not el.evaluate("e=>e.tagName==='INPUT' && !e.value"):
         raise Stop("검색 또는 달력 칸의 상태가 변경됐습니다")

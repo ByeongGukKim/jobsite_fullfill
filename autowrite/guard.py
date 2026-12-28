@@ -93,10 +93,11 @@ _MANUAL = r"""() => {
   const proto = HTMLFormElement.prototype;
   const nativeSubmit = proto.submit, nativeRequest = proto.requestSubmit;
   let saving = null;
+  const login = (form, btn) => !!form.querySelector('input[type=password]') && (!btn || labels(btn).some(t => /^(로그인(하기)?|login|signin)$/i.test(t)));
   const permitted = (form, btn) => {
     const action = btn?.getAttribute('formaction') || form.getAttribute('action') || '';
     if (final.test(clean(action)) || unsafe(btn)) return false;
-    return save(btn) || (!btn && (saving === form || /draft|tempsave|임시저장|\/save\b/i.test(action)));
+    return save(btn) || login(form, btn) || (!btn && (saving === form || /draft|tempsave|임시저장|\/save\b/i.test(action)));
   };
   window.addEventListener('click', e => {
     const b = e.target.closest('button,a,input[type=submit],input[type=button],input[type=image],[role=button],[data-action]');
@@ -162,15 +163,60 @@ _INSTALL = r"""() => {
 }"""
 
 
+# 학교·전공 이름을 조회하는 동안에만, 조회임이 주소에 드러나는 같은 사이트의 요청을 통과시킨다.
+LOOKUPS = WeakSet()
+_LOOKUP_PATH = re.compile(r"/(?:select|search|find|get|list)[a-z]*(?:schl?|school|univ|mjr|major|dept)[a-z]*(?:\.\w+)?$", re.I)
+_LOOKUP_API = re.compile(r"/search-filter/(?:high-school|college|college-major|license)$", re.I)
+# 로그인 유지 요청을 막으면 사이트가 스스로 로그아웃해 저장하지 않은 입력이 사라진다.
+_KEEPALIVE_PATH = re.compile(r"/(?:keep[-_]?(?:login|alive|session)|(?:extend|refresh)[-_]?(?:login|session|token)|[\w-]*auth/[\w/-]*token)$", re.I)
+_AUTOSAVE_PATH = re.compile(r"/auto[-_]?save[\w.-]*$", re.I)
+
+
+def _family(url, site):
+    """api.회사.co.kr처럼 지원서와 같은 회사 도메인의 서버인지."""
+    def root(host):
+        parts = (host or "").split(".")
+        return parts[-(3 if len(parts) > 2 and len(parts[-1]) == 2 and len(parts[-2]) <= 3 else 2):]
+    scheme, host, _ = origin(url)
+    return scheme == site[0] and len(root(host)) > 1 and root(host) == root(site[1])
+
+
 class Guard:
     def __init__(self, page: Page):
         self.page = page
         self.site = origin(page.url)
         self.reason = ""
+        self.others = [p for p in page.context.pages if p != page]
+
+    def _from_other_tab(self, req):
+        """시작 전부터 열려 있던 다른 탭의 요청. 막으면 그 탭의 로그인이 풀릴 수 있다."""
+        try:
+            return req.frame.page in self.others
+        except Error:
+            return False
 
     def _route(self, route):
         req = route.request
+        if self._from_other_tab(req):
+            route.fallback()
+            return
         url = unquote(req.url)
+        path = urlsplit(url).path
+        background = req.resource_type in ("xhr", "fetch") and origin(req.url) == self.site
+        if (background and req.method == "POST" and self.page.context in LOOKUPS and _LOOKUP_PATH.search(path)
+                and not _WRITE.search(url) and not _final_request(req)):
+            route.fallback()
+            return
+        api = req.resource_type in ("xhr", "fetch") and _family(req.url, self.site)
+        if api and not _WRITE.search(url) and not _final_request(req) and (
+                req.method in ("GET", "HEAD", "OPTIONS")
+                or (req.method == "POST" and (_KEEPALIVE_PATH.search(path)
+                    or (self.page.context in LOOKUPS and _LOOKUP_API.search(path))))):
+            route.fallback()
+            return
+        if background and _AUTOSAVE_PATH.search(path):
+            route.abort()  # 사이트가 주기적으로 보내는 자동저장. 사용자의 조작이 아니므로 막기만 하고 계속한다
+            return
         unsafe = (req.method not in ("GET", "HEAD") or _WRITE.search(url)
                   or (req.resource_type not in ("image", "stylesheet", "font", "script", "media")
                       and origin(req.url) != self.site))
@@ -243,7 +289,7 @@ def click_education(control: Locator, pattern: str):
       action: [e.id, e.name, e.getAttribute('onclick')].join(' ')
     })""")
     href = info["href"].strip()
-    allowed = r"(?:#[\w-]*|javascript:\s*(?:void\s*\(0\)|[\w.]*?(?:sch|school|major|search|select|pop|add)\w*\([^;{}]*\))?\s*;?)?"
+    allowed = r"(?:#[\w-]*|javascript:\s*(?:void\s*\(0\)|[\w.]*?(?:sch|school|major|search|select|pop|add)\w*\([^;{}]*\))?\s*;?|javasript:)?"  # 마지막은 오타로 동작이 없는 주소
     if (not info["ok"] or not re.fullmatch(allowed, href, re.I)
             or _WRITE.search(href + " " + info["action"] + " " + " ".join(info["labels"]))
             or not any(re.fullmatch(pattern, re.sub(r"\s", "", s), re.I) for s in info["labels"])):

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from .catalog import BY_KEY
-from .mapper import Mapping, normalize, variants
+from .mapper import GPA_MAX, Mapping, normalize, variants
 
 _NEGATIVE = "비대상 비해당 해당없음 해당사항없음 대상아님 아니오 아니요 미대상 없음 no n"
 _OPTIONS: dict[str, dict[str, str]] = {
@@ -15,14 +15,14 @@ _OPTIONS: dict[str, dict[str, str]] = {
     "person.emergency_relation": {"모": "모 어머니 모친", "부": "부 아버지 부친"},
     "person.veteran": {"비대상": _NEGATIVE},
     "person.disability": {"비대상": _NEGATIVE},
-    "military.status": {"군필": "군필 필 병역필 복무필 군필자 이행"},
+    "military.status": {"군필": "군필 필 병역필 복무필 군필자 이행 대상 병역대상"},
     "military.service_type": {"현역병": "현역 현역병"},
     "military.discharge_type": {"만기제대": "만기 만기제대 만기전역"},
     "highschool.region": {"서울특별시": "서울 서울시 서울특별시"},
     "highschool.track": {"인문계": "인문 인문계 인문계열"},
     "highschool.ged": {"비해당": _NEGATIVE},
     "univ.region": {"경기도": "경기 경기도"},
-    "univ.degree": {"학사": "학사 학사과정"},
+    "univ.degree": {"학사": "학사 학사과정 대학학사 대학교학사"},
     "univ.transfer": {"비해당": _NEGATIVE + " 편입안함"},
     "lang.grade": {"IH": "ih intermediatehigh"},
 }
@@ -39,6 +39,8 @@ def choose_option(key: str, value: str, options: list[str]) -> int | None:
     for i, option in enumerate(options):
         if BY_KEY[key].kind == "date" and number is not None:
             option = re.sub(r"\s*[년월일]\s*$", "", option)
+        if key in GPA_MAX:
+            option = re.sub(r"\s*(?:점\s*)?(?:만점|점)\s*$", "", option)  # "4.5 만점"
         latin = re.sub(r"[^a-z]", "", option.lower())
         forms = {*variants(option), normalize(re.sub(r"\(.*?\)", "", option)), latin} - {""}
         if forms & wanted or (number is not None and _number(option) == number):
@@ -94,11 +96,19 @@ def candidates(m: Mapping, value: str, page_formats: list[str]) -> list[str]:
         digits = "".join(pieces)
         if parts == 1:
             tight = field.get("max_length") is not None and field["max_length"] < len(value)
-            return [digits] if tight or field["type"] == "number" else [value, digits]
+            plain = re.search(r"(?:-|하이픈).{0,4}(?:없이|제외|빼고)|숫자만", field["placeholder"])
+            return [digits] if tight or plain or field["type"] == "number" else [value, digits]
         return []
     if m.key == "person.email" and parts == 2:
         return [value.split("@")[part]]
     return [value] if parts == 1 else []
+
+
+def kept(key: str, typed: str, shown: str) -> bool:
+    """입력 뒤 사이트가 날짜에서 일(日)만 떼어 연월로 줄인 것은 값이 유지된 것으로 본다."""
+    if BY_KEY[key].kind == "date" and re.fullmatch(r"\d{4}\D?\d{2}", shown.strip()):
+        return re.sub(r"\D", "", typed).startswith(re.sub(r"\D", "", shown))
+    return same(key, typed, shown)
 
 
 def same(key: str, typed: str, shown: str) -> bool:

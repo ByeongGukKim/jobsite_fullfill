@@ -94,14 +94,18 @@ _MANUAL = r"""() => {
   const nativeSubmit = proto.submit, nativeRequest = proto.requestSubmit;
   let saving = null;
   const login = (form, btn) => !!form.querySelector('input[type=password]') && (!btn || labels(btn).some(t => /^(로그인(하기)?|login|signin)$/i.test(t)));
+  // 비밀번호를 만드는 접수 화면의 '지원하기'는 최종 제출이 아니라 본문으로 들어가는 버튼이다
+  const entry = btn => !!btn && labels(btn).some(t => /^(지원하기|지원서작성(하기)?)$/.test(t))
+    && [...document.querySelectorAll('input[type=password]')].some(e => e.offsetWidth > 0 && e.offsetHeight > 0);
   const permitted = (form, btn) => {
+    if (entry(btn)) return true;
     const action = btn?.getAttribute('formaction') || form.getAttribute('action') || '';
     if (final.test(clean(action)) || unsafe(btn)) return false;
     return save(btn) || login(form, btn) || (!btn && (saving === form || /draft|tempsave|임시저장|\/save\b/i.test(action)));
   };
   window.addEventListener('click', e => {
     const b = e.target.closest('button,a,input[type=submit],input[type=button],input[type=image],[role=button],[data-action]');
-    if (!b) return;
+    if (!b || entry(b)) return;
     if (unsafe(b) || (b.form && ['submit','image'].includes(b.type) && !permitted(b.form,b))) {
       stop(e);
     } else if (save(b)) {
@@ -165,11 +169,24 @@ _INSTALL = r"""() => {
 
 # 학교·전공 이름을 조회하는 동안에만, 조회임이 주소에 드러나는 같은 사이트의 요청을 통과시킨다.
 LOOKUPS = WeakSet()
-_LOOKUP_PATH = re.compile(r"/(?:select|search|find|get|list)[a-z]*(?:schl?|school|univ|mjr|major|dept)[a-z]*(?:\.\w+)?$", re.I)
-_LOOKUP_API = re.compile(r"/search-filter/(?:high-school|college|college-major|license)$", re.I)
+_LOOKUP_PATH = re.compile(r"/(?:select|search|find|get|list)[a-z]*(?:schl?|school|univ|mjr|major|dept)[a-z]*(?:\.\w+)?$"
+                          r"|/(?:school|univ|college|major|license|foreignexam)[a-z]*list$", re.I)
+_LOOKUP_API = re.compile(r"/search-filter/(?:high-school|college|college-major|license|foreign-exam)$", re.I)
 # 로그인 유지 요청을 막으면 사이트가 스스로 로그아웃해 저장하지 않은 입력이 사라진다.
 _KEEPALIVE_PATH = re.compile(r"/(?:keep[-_]?(?:login|alive|session)|(?:extend|refresh)[-_]?(?:login|session|token)|[\w-]*auth/[\w/-]*token)$", re.I)
 _AUTOSAVE_PATH = re.compile(r"/auto[-_]?save[\w.-]*$", re.I)
+
+
+def _school_query(req):
+    """주소가 지원서와 같은 학교 자동완성. 본문이 [검색어, 학교 종류] 두 개뿐일 때만 조회로 본다."""
+    if req.method != "POST" or not req.headers.get("next-action"):
+        return False
+    try:
+        body = json.loads((req.post_data_buffer or b"").decode())
+    except ValueError:
+        return False
+    return (isinstance(body, list) and len(body) == 2 and all(isinstance(x, str) for x in body)
+            and len(body[0]) <= 40 and bool(re.fullmatch(r"(?:HIGH_?SCHOOL|COLLEGE|JUNIOR_COLLEGE|UNIVERSITY|GRADUATE_SCHOOL|MAJOR)", body[1])))
 
 
 def _family(url, site):
@@ -205,6 +222,9 @@ class Guard:
         background = req.resource_type in ("xhr", "fetch") and origin(req.url) == self.site
         if (background and req.method == "POST" and self.page.context in LOOKUPS and _LOOKUP_PATH.search(path)
                 and not _WRITE.search(url) and not _final_request(req)):
+            route.fallback()
+            return
+        if background and _school_query(req) and not _WRITE.search(url) and not _final_request(req):
             route.fallback()
             return
         api = req.resource_type in ("xhr", "fetch") and _family(req.url, self.site)
@@ -272,6 +292,7 @@ def click_button(btn: Locator, pattern: str):
     if (not info["ok"] or _WRITE.search(info["attrs"])
             or not all(re.fullmatch(pattern, re.sub(r"\s", "", s), re.I) for s in [info["text"], *info["names"]])):
         raise Stop("허용된 버튼인지 확인할 수 없습니다")
+    handle.evaluate("e => e.scrollIntoView({block: 'center'})")  # 아래에 고정된 메뉴에 가리지 않게 한다
     handle.click(timeout=2500)
 
 

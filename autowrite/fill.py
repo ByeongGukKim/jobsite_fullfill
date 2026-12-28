@@ -91,8 +91,7 @@ def _fill(frame: Frame, m: Mapping, value: str, formats: list[str]) -> str:
         return _select(target, m, value)
     if field["type"] == "combobox":
         if m.key == "person.email" and m.parts == 1 and target.evaluate(
-            """el => el.matches('input:not([readonly]):not(:disabled)')
-              && (el.type === 'email' || el.autocomplete === 'email' || /(^|[.])email$/i.test(el.name))"""
+            "el => el.matches('input:not([readonly]):not(:disabled)')"
         ):
             return _text(target, m, value, formats)
         return _combobox(frame, target, m, value)
@@ -149,22 +148,32 @@ def _select(target: Locator, m: Mapping, value: str) -> str:
     return options[index]
 
 
+def _radio_options(frame: Frame, field: dict) -> list[Locator]:
+    group = [frame.locator(s) for s in field["option_selectors"]]
+    if len(group) != len(field["options"]) or any(option.count() != 1 for option in group):
+        raise Manual("선택지 구조를 알 수 없음")
+    return group
+
+
+def radio_index(frame: Frame, field: dict) -> int:
+    """고른 선택지의 번호. 고른 것이 없으면 -1."""
+    checked = "el => !!el.checked || el.getAttribute('aria-checked') === 'true'"
+    return next((i for i, option in enumerate(_radio_options(frame, field)) if option.evaluate(checked)), -1)
+
+
 def _radio(frame: Frame, first: Locator, m: Mapping, value: str) -> str:
     options = m.field["options"]
     index = _pick(m, value, options)
-    if m.field["name"]:
-        group = frame.locator(f'input[type="radio"][name="{m.field["name"]}"]')
-    else:
-        box = first.locator('xpath=ancestor::*[@role="radiogroup" or self::fieldset][1]')
-        group = box.locator('[role="radio"], input[type="radio"]')
-    if group.count() != len(options):
-        raise Manual("선택지 구조를 알 수 없음")
+    group = _radio_options(frame, m.field)
     checked = "el => !!el.checked || el.getAttribute('aria-checked') === 'true'"
-    if any(group.nth(i).evaluate(checked) for i in range(len(options))):
+    current = radio_index(frame, m.field)
+    if current >= 0 and not (m.field.get("site_default") and options[current] == m.field.get("selected")):
         raise Manual("이미 값이 있어 건드리지 않음")
-    choice = group.nth(index)
+    choice = group[index]
     label = choice.locator("xpath=ancestor::label[1]")
-    (label if not choice.is_visible() and label.count() else choice).click(timeout=TIMEOUT)
+    # 투명한 라디오 위에 글자나 그림을 덮어 둔 사이트에서는 라디오 대신 그 글자를 눌러야 한다
+    covered = not choice.is_visible() or choice.evaluate("e => getComputedStyle(e).opacity === '0'")
+    (label if covered and label.count() else choice).click(timeout=TIMEOUT)
     if not choice.evaluate(checked):
         raise Manual("선택이 유지되지 않음")
     return options[index]

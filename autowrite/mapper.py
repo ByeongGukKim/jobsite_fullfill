@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 
 from .catalog import BY_KEY, KEYS, LIST_GROUPS, PERIODS, career_context, groups_of, unsupported
@@ -34,6 +34,7 @@ class Mapping:
     split_name: bool = False
     region: str | None = None  # 동명 학교를 구별할 때 쓰는 마스터의 소재지
     picked: object = None  # 검색 목록에서 고른 뒤 입력칸 대신 이름표가 남는 상자
+    language: str | None = None  # 시험 이름에 언어를 붙여 고르는 목록에서 쓴다
     track: str | None = None  # 전공 검색창에서 먼저 골라야 하는 계열
 
     def input_value(self, master: Master) -> str | None:
@@ -50,6 +51,10 @@ def normalize(label: str) -> str:
 
 def variants(text: str) -> list[str]:
     """비교용 표기. "이름 Name"처럼 한글과 영문을 함께 쓰면 한글만 남긴 표기도 만든다."""
+    text = re.sub(r"^\s*(?:Q?\d{1,2}\s*[.)]|[①-⑳])\s*(?=\D)", "", text)  # "1. 성명"
+    text = re.sub(r"[\s*]+(?:필수\s*(?:항목|입력)?)?[\s*]*$", "", text)  # "학교명 1 * 필수항목"
+    if not re.search(r"연락처|전화|휴대|핸드폰|이메일|주소", text):
+        text = re.sub(r"(?<=[가-힣)])\s*\d{1,2}\s*$", "", text)  # "자격증명 2"처럼 뒤에 붙은 행 번호
     text = re.sub(r"\(\s*(?:ex|예)[.:)\s][^)]*\)", "", text, flags=re.I)
     full = normalize(text)
     hangul = re.sub(r"[a-z]", "", full)
@@ -114,6 +119,114 @@ def _similarity(label: str, synonym: str) -> float:
     return 0.0
 
 
+_MAJOR_GRADE = re.compile(r"(복수|이중|부)?전공(?:총|이수|취득|평균)*(?:학점|성적|평점)")
+
+
+def _major_grade(field: dict) -> tuple[float, str | None] | None:
+    """전공 성적을 묻는 칸의 (점수, 키). 마스터에 없는 성적이면 키가 None, 전공 성적 칸이 아니면 None.
+
+    '전공학점' 구역의 칸은 라벨이 '평점', '이수학점'뿐이라 전체 성적과 구별되지 않는다.
+    """
+    found = _MAJOR_GRADE.search(normalize(field["label"]))
+    text = normalize(field["placeholder"]) + " " + normalize(field["label"])
+    if not found:
+        if re.search("전체|총", text):
+            return None
+        # 성적을 다루는 가장 안쪽 제목이 전공인지 전체인지 정한다
+        title = next((t for t in map(normalize, field["sections"]) if re.search("학점|성적|평점", t)), "")
+        found = None if re.search("전체|총평점", title) else _MAJOR_GRADE.search(title)
+    if not found:
+        return None
+    key = {"복수": "univ.double_major_gpa", "이중": "univ.double_major_gpa", "부": None}.get(found[1], "univ.major_gpa")
+    if re.search("만점|기준", text):
+        return 1.0, key and f"{key}_max"
+    if re.search("이수|취득학점|학기|학년|과목", text):
+        return 0.0, None  # 전공 이수학점과 학기별·과목별 성적은 마스터에 없다
+    if re.search("평점|평균학점", text):
+        return 1.0, key
+    if re.search(r"(?<!전공)(?:학점|성적)", text):
+        return 0.8, key  # 평점인지 이수학점인지 불분명하므로 확신하지 않는다
+    return None
+
+
+_EMERGENCY = re.compile("(?:비상|긴급)시?(?:연락|전화)")
+_RELATIVES = set("부 모 부모 아버지 어머니 부친 모친 배우자 형제 자매 형제자매 자녀 가족 친척 친구 지인".split())
+
+
+def _emergency(field: dict) -> str | None:
+    """비상연락처 구역에서 묻는 것: phone, relation, other(연락처 주인의 이름 등 마스터에 없는 정보)."""
+    if field["type"] in ("checkbox", "file", "textarea"):
+        return None
+    label = normalize(field["label"])
+    if not _EMERGENCY.search(label):
+        # 가장 안쪽에서 알아본 제목이 비상연락처일 때만 이 구역으로 본다
+        title = next((t for t in map(normalize, field["sections"]) if _EMERGENCY.search(t) or groups_of([t])), "")
+        if not _EMERGENCY.search(title):
+            return None
+    text = normalize(field["placeholder"]) + " " + label
+    if re.search("성명|이름|메일|email|주소|우편번호|생년월일|성별|직업", text):
+        return "other"
+    if "관계" in text or len(_RELATIVES & {normalize(o) for o in field["options"]}) >= 2:
+        return "relation"
+    return "phone" if re.search("연락|전화|휴대|핸드폰|번호", text) else None
+
+
+def _pair_emergency(mappings: list[Mapping]) -> None:
+    """'비상연락처' 라벨 하나에 관계와 번호 칸이 섞여 있으면 번호 칸만 다시 센다."""
+    groups: dict[tuple, list[Mapping]] = defaultdict(list)
+    for m in mappings:
+        if m.key == "person.emergency_phone" and m.parts > 1:
+            groups[(m.field.get("frame", 0), m.field["label_group"])].append(m)
+    for members in groups.values():
+        for n, m in enumerate(members):
+            m.part, m.parts = n, len(members)
+
+
+def confirms_email(m: Mapping) -> bool:
+    """앞에 쓴 이메일을 한 번 더 쓰는 칸인지."""
+    return m.key == "person.email" and bool(re.search("확인|다시|재입력", m.field["placeholder"] + m.field["label"]))
+
+
+def _full_emails(mappings: list[Mapping]) -> None:
+    """이메일과 '이메일 확인' 칸을 아이디와 도메인으로 나누지 않는다."""
+    groups: dict[tuple, list[Mapping]] = defaultdict(list)
+    for m in mappings:
+        if m.key == "person.email" and m.parts > 1:
+            groups[(m.field.get("frame", 0), m.field["label_group"])].append(m)
+    for members in groups.values():
+        if any(m.field["type"] == "email" or confirms_email(m) for m in members):
+            for m in members:
+                m.part, m.parts = 0, 1
+
+
+GPA = ("univ.gpa", "univ.major_gpa", "univ.double_major_gpa")
+GPA_MAX = tuple(f"{k}_max" for k in GPA)
+
+
+def _pair_gpa(a: Mapping, b: Mapping, members: int) -> None:
+    """라벨 하나에 나란히 있는 두 칸을 취득 평점과 만점으로 나눈다."""
+    if (a.skip or b.skip or not a.sure or a.key not in GPA + GPA_MAX or members != 2
+            or not a.field["label_group"] or a.field["label_group"] != b.field["label_group"]
+            or a.field["type"] not in ("text", "number") or b.field["type"] not in ("text", "number", "select", "combobox")):
+        return
+    label = normalize(a.field["label"])
+    if a.key in GPA_MAX and not re.search("(?:평점|학점|성적).*만점", label):
+        return  # 만점만 묻거나 만점이 앞에 오는 칸
+    base = a.key.removesuffix("_max")
+    if b.key not in (base, f"{base}_max"):
+        return
+    # "3" . "88"처럼 소수점으로 나눈 칸일 수 있으면 직접 확인하도록 둔다
+    if any(m.field["type"] in ("text", "number") and (m.field.get("max_length") or 9) < 3 for m in (a, b)):
+        return
+    a.key, b.key, b.score, b.sure = base, f"{base}_max", a.score, True
+    for m, role in ((a, "score"), (b, "max")):
+        m.part, m.parts = 0, 1
+        m.field["gpa_pair"] = role
+
+
+_LANGUAGE = BY_KEY["lang.language"].synonyms
+
+
 def _score(field: dict) -> list[tuple[float, str]]:
     groups = groups_of(field["sections"])
     group = field.get("school_group")
@@ -121,14 +234,24 @@ def _score(field: dict) -> list[tuple[float, str]]:
         groups = {group}
         if field.get("school_date"):
             return [(1.0, group + "." + field["school_date"])]
+    if field["type"] in ("select", "radio", "buttons", "combobox"):
+        choices = {normalize(o) for o in field["options"]}
+        about = {normalize(field["label"])} & set(BY_KEY["military.status"].synonyms)
+        # "대상 분류"처럼 이름만으로는 모를 칸도 선택지가 군필·미필이면 병역구분이다
+        if about and "현역병" in choices and "군필" not in choices:
+            return [(1.0, "military.service_type")]  # 군필을 고른 뒤 이어서 묻는 복무 형태
+        if {"군필", "미필"} <= choices or (about and {"비대상", "대상"} == choices):
+            return [(1.0, "military.status")]
     hints = _hint(field["placeholder"])
     named = [k.key for k in KEYS if (not groups or k.group in groups) and any(h in k.synonyms for h in hints)]
     labels = [v for v in variants(field["label"]) if v]
     school = groups & {"highschool", "univ"}
-    if len(school) == 1 and field["type"] in ("text", "number", "select", "combobox", "month", "date"):
+    if len(school) == 1 and field["type"] in ("text", "tel", "number", "select", "combobox", "month", "date"):
         group = next(iter(school))
+        # "고등학교 학교명", "대학교 재학 상태"처럼 학교 구분을 앞에 붙인 이름
+        labels += [t for v in labels if len(t := re.sub(r"^(고등학교|대학교|대학)(?=학교|재학|시작|종료|전공|졸업|입학|평균|기준)", "", v)) >= 2 and t != v]
         for tag in [*hints, *labels]:
-            if re.fullmatch(r"(고등학교|고교|대학교|대학)?(입학|졸업)(예정)?(일자?|년월?|연월|년도|월|연도|yyyy|mm)", tag):
+            if re.fullmatch(r"(고등학교|고교|대학교|대학)?(?:시작년월|종료년월)?(입학|졸업)(예정)?(등|일자?|년월?|연월|년도|월|연도|yyyy|mm)", tag):
                 suffix = "enter_date" if "입학" in tag else "graduate_date"
                 return [(1.0, f"{group}.{suffix}")]
             if (field["type"] in ("text", "combobox") and
@@ -146,6 +269,20 @@ def _score(field: dict) -> list[tuple[float, str]]:
             return [(1.0, "person.address_detail")]
         if autocomplete == "given-name" and "영문이름" in labels:
             return [(1.0, "person.name_en_first")]
+    if emergency := _emergency(field):
+        if emergency == "relation":
+            field["part"], field["parts"] = 0, 1
+        return [(1.0, f"person.emergency_{emergency}")]
+    major = _major_grade(field)
+    if major and major[1]:
+        if re.search("평점|평균학점|만점", normalize(field["placeholder"])):
+            field["part"], field["parts"] = 0, 1  # 평점/만점처럼 안내 문구로 구별되는 별개의 칸
+        return [major]
+    if field["placeholder"].strip() and set(labels) & set(_LANGUAGE) and not set(hints) & set(_LANGUAGE) and not re.search("입력|선택|검색|예시", field["placeholder"]):
+        # '언어' 줄에 시험명·점수·주최기관 칸이 나란히 있으면 안내 문구가 가리키는 어학 항목만 쓴다
+        own = [k.key for k in KEYS if k.group == "lang" and any(h in k.synonyms for h in hints)]
+        field["part"], field["parts"] = 0, 1
+        return [(1.0, own[0])] if len(own) == 1 else []
     if len(named) == 1 and named[0] not in {k.key for k in KEYS if any(v in k.synonyms for v in labels)}:
         field["part"], field["parts"] = 0, 1  # 라벨은 같아도 안내 문구로 구별되는 별개의 칸
         return [(1.0, named[0])]
@@ -164,6 +301,8 @@ def _score(field: dict) -> list[tuple[float, str]]:
 
     scored = []
     for spec in KEYS:
+        if spec.key == "military.specialty" and "military" not in groups and "특기" in labels:
+            continue  # 취미 옆의 특기 칸에 군 병과를 넣지 않는다
         score = max(_similarity(v, s) for v in labels for s in spec.synonyms) * weight
         if groups and spec.group not in groups:
             score *= 0.6
@@ -186,6 +325,10 @@ def _skip_reason(field: dict) -> str | None:
         return "file"
     if re.search(r"한문|한자", field["label"]):
         return "section"  # 한글 이름을 한자 이름 칸에 넣지 않는다
+    if _emergency(field) == "other":
+        return "section"  # 비상연락처 주인의 정보 자리에 본인 정보를 넣지 않는다
+    if (major := _major_grade(field)) and major[1] is None:
+        return "section"  # 전체 성적을 대신 넣지 않는다
     if field["type"] == "checkbox" and _CONSENT.search(field["label"]):
         return "consent"
     if field["type"] == "textarea" and _ESSAY.search(" ".join([field["label"], *field["sections"]])):
@@ -241,6 +384,7 @@ def map_fields(fields: list[dict], *, own_rows=()) -> list[Mapping]:
     result = []
     for field in fields:
         field.pop("paired_given_name", None)
+        field.pop("gpa_pair", None)
         mapping = Mapping(field, skip=_skip_reason(field))
         scored = [] if mapping.skip else _score(field)
         mapping.part, mapping.parts = field["part"], field["parts"]
@@ -249,10 +393,12 @@ def map_fields(fields: list[dict], *, own_rows=()) -> list[Mapping]:
             runner_up = scored[1][0] if len(scored) > 1 else 0.0
             mapping.sure = mapping.score >= SURE_SCORE and mapping.score - runner_up >= SURE_MARGIN
         result.append(mapping)
+    members = Counter((f.get("frame", 0), f["label_group"]) for f in fields)
     for a, b in zip(result, result[1:]):
         if (a.field.get("frame") != b.field.get("frame")
                 or a.field.get("form_group") != b.field.get("form_group")):
             continue
+        _pair_gpa(a, b, members[(a.field.get("frame", 0), a.field["label_group"])])
         if ({a.key, b.key} == {"person.name_en", "person.name_en_last"}
                 and a.field["sections"] == b.field["sections"]
                 and all(m.sure and m.field["type"] == "text" for m in (a, b))):
@@ -271,6 +417,8 @@ def map_fields(fields: list[dict], *, own_rows=()) -> list[Mapping]:
                              (m.field.get("frame"), m.field["selector"], m.key, 0) in own_rows)
                         for m in (a, b))):
             a.split_name = b.split_name = True
+    _pair_emergency(result)
+    _full_emails(result)
     school_date_parts(result)
     assign_indexes(result)
     return result

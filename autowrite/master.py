@@ -172,9 +172,7 @@ def _derive(values: dict[str, str | None]) -> None:
         values["person.name_en_last"], values["person.name_en_first"] = name.split(" ", 1)
     for key in ("univ.gpa", "univ.major_gpa", "univ.double_major_gpa"):
         if match := re.search(r"(\d\.\d+)\s*/\s*(\d\.\d+)", values.get(key) or ""):
-            values[key] = match.group(1)
-            if key == "univ.gpa":
-                values["univ.gpa_max"] = match.group(2)
+            values[key], values[f"{key}_max"] = match.groups()
 
 
 def load(path: Path) -> Master:

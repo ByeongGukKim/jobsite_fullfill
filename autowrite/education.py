@@ -4,6 +4,19 @@ import re
 from itertools import groupby
 
 
+def _by_years(title):
+    """'대학(2,3년제)'는 전문대, '대학(4년제)'는 대학교로 본다."""
+    if "대학" not in title:
+        return ""
+    if "전문학사" in title:
+        return "junior"
+    if re.search(r"\((석사|박사|석\W?박사)\)", title):
+        return "grad"
+    found = re.search(r"(?<!\d)([2-4])(?:\s*[,~·./-]\s*([34]))?\s*년", title)
+    years = set(found.groups()) - {None} if found else set()
+    return "univ" if years == {"4"} else "junior" if years and "4" not in years else ""
+
+
 def _kind(f):
     text = " ".join([f["label"], f["placeholder"], *f["sections"]])
     if "대학원" in text or f.get("edu_kind") == "grad":
@@ -15,6 +28,8 @@ def _kind(f):
     for title in [f["label"], f["placeholder"], *f["sections"]]:
         if re.search("고교|고등학교", title):
             return "highschool"
+        if kind := _by_years(title):
+            return kind
         if "전문대" in title:
             return "junior"
         if "대학교" in title:

@@ -52,19 +52,40 @@
     const th = head?.[head.length - 1]?.cells[cell.cellIndex];
     return th && usable(textOf(th)) ? hit(th, textOf(th), ':' + row.rowIndex) : null;
   };
+  const SENTENCE = /(니다|세요|십시오|시오|바랍니다|나요|까요)\s*[.?!)]*$/;
+  // "이름 / 공백 없이 입력해 주세요."처럼 이름과 안내문이 한 상자에 있으면 이름만 쓴다
+  const titleOf = (el, p) => {
+    const all = textOf(p);
+    if (el.tagName === 'TEXTAREA' || p.nodeType !== Node.ELEMENT_NODE || !SENTENCE.test(all)) return all;
+    let first = p;
+    while (first) {
+      const next = [...first.childNodes].find((c) => textOf(c));
+      if (!next || next.nodeType === Node.TEXT_NODE) break;
+      first = next;
+    }
+    const t = textOf(first);
+    return usable(t) && t.length <= 30 && !SENTENCE.test(t) ? t : all;
+  };
   const nearbyLabel = (el) => {
     let node = el;
     // 달력 칸은 겉상자가 여러 겹이라 라벨이 더 멀리 있다
     const limit = /^YYYY/.test(el.getAttribute('placeholder') || '') ? 9 : 6;
-    for (let depth = 0; depth < limit && node && node !== document.body; depth++, node = node.parentElement) {
+    for (let depth = 0; depth < 13 && node && node !== document.body; depth++, node = node.parentElement) {
+      // 멀리 있는 글자는 이 칸 하나만 감싼 상자의 이름일 때만 라벨로 본다
+      if (depth >= limit && (node.querySelectorAll(FIELD).length > 1 || node.matches('form,main,section'))) return null;
+      let notice = null;
       for (let p = node.previousSibling; p; p = p.previousSibling) {
         if (hasField(p)) continue;
-        const t = textOf(p);
-        if (usable(t)) return hit(p, t);
+        const t = titleOf(el, p);
+        if (!usable(t)) continue;
+        if (!SENTENCE.test(t) || el.tagName === 'TEXTAREA') return hit(p, t);
+        notice ??= hit(p, t); // 이름과 칸 사이에 안내문이 있으면 같은 상자의 앞쪽 이름을 먼저 찾는다
       }
+      if (notice) return notice;
     }
     return null;
   };
+  const TOGGLE = /^(toggle|open|close|clear|show)\b|suggestions/i; // 칸 이름이 아니라 버튼의 동작 설명
   const ownLabel = (el) => {
     const refs = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
       .map((id) => document.getElementById(id)).filter(Boolean);
@@ -72,7 +93,7 @@
     if (usable(refText)) return hit(refs[0], refText);
     for (const l of el.labels || []) if (usable(textOf(l))) return hit(l, textOf(l));
     const aria = el.getAttribute('aria-label');
-    return usable(aria) ? hit(el, aria.trim()) : null;
+    return usable(aria) && !TOGGLE.test(aria.trim()) ? hit(el, aria.trim()) : null;
   };
   // 드롭다운은 바깥 상자가 아니라 안쪽 input에 라벨이 붙어 있는 경우가 많다
   const innerInput = (el) => (el.matches(WRAPPER) && el.tagName !== 'INPUT' ? el.querySelector('input:not([type="hidden"])') : null);
@@ -80,7 +101,12 @@
     const inner = innerInput(el);
     return ownLabel(el) || (inner && ownLabel(inner)) || tableLabel(el) || nearbyLabel(el);
   };
+  // 펼침 버튼이 실제 입력칸을 감싼 구조에서는 안쪽 입력칸을 쓴다
+  const isToggle = (el) => !!el && el.tagName !== 'INPUT' && el.getAttribute('role') !== 'combobox'
+    && el.matches('[aria-haspopup="listbox"]') && !!el.querySelector('input[role="combobox"]');
   const choiceFilled = (el) => {
+    // 고른 값이 없다고 위젯이 스스로 표시한 경우. 안내 문구가 "만점기준"처럼 제각각이다
+    if (el.hasAttribute('data-placeholder-shown') || el.getAttribute('data-placeholder') === '') return false;
     const copy = el.cloneNode(true);
     copy.querySelectorAll('label,[role="listbox"],svg,i,legend').forEach((n) => n.remove());
     const value = el.tagName === 'INPUT' ? el.value : innerInput(el)?.value || '';
@@ -95,7 +121,8 @@
   const sectionsOf = (el, label) => {
     const out = [];
     const push = (raw) => { const t = raw.replace(/^[-–·•]\s*/, ''); if (usable(t) && t.length <= 40 && t !== label && !out.includes(t)) out.push(t); };
-    const school = /^(?:[-–·•]\s*)?(고등학교|고교|대학교|전문대학|대학원|대학)(?:\s*(?:학력|정보|사항|\d+))?$/;
+    // "대학교(4년)", "대학(2,3년제)", "4년제 대학교"처럼 수업 연한이나 학위가 붙은 이름도 학교 구분으로 본다
+    const school = /^(?:[-–·•]\s*)?(?:[2-4](?:\s*[,~·.\/-]\s*[34])?\s*년제?\s*)?(고등학교|고교|대학교|전문대학|대학원|대학)(?:\s*\((?:[2-6](?:\s*[,~·.\/-]\s*[3-6])?\s*년제?|교|학사|전문학사|석사|박사|석[,·\/]?박사)\))?(?:\s*(?:학력|정보|사항|\d+))?$/;
     const row = el.closest('tr');
     if (row) {
       for (const th of row.querySelectorAll('th')) {
@@ -171,7 +198,7 @@
     searchable: type === 'combobox' && !!(el.tagName === 'INPUT' ? !el.readOnly : innerInput(el) && !innerInput(el).readOnly),
     value_format: dateFormat(el),
     // 글자를 친 뒤 뜨는 목록에서 골라야 등록되는 칸
-    pick: type === 'text' && !el.readOnly && /검색\s?(?:해\s?주세요|하세요)/.test(el.getAttribute('placeholder') || ''),
+    pick: type === 'text' && !el.readOnly && (el.classList.contains('ui-autocomplete-input') || /검색\s?(?:해\s?주세요|하세요)/.test(el.getAttribute('placeholder') || '')),
     options: [],
   });
 
@@ -187,22 +214,41 @@
 
   const fields = [];
   const radios = Object.create(null);
+  const role = (el) => el.getAttribute('role') === 'radio';
+  // 글자가 이웃 상자에 있는 선택지는 그 라디오 하나만 감싼 가장 큰 상자에서 읽는다
+  const besideRadio = (el) => {
+    let text = '';
+    for (let n = el.parentElement; n && n !== document.body && n.querySelectorAll('input,select,textarea,[role="radio"]').length === 1; n = n.parentElement) {
+      text = textOf(n);
+      if (text) break;
+    }
+    return text.length <= 40 ? text : '';
+  };
   const used = [];
   for (const el of document.querySelectorAll(FIELD)) {
     if (el.tagName === 'INPUT' && IGNORED.includes(el.type)) continue;
-    if (el.parentElement?.closest(WRAPPER + ',[role="radio"],[role="checkbox"],[role="listbox"]')) continue;
+    if (isToggle(el)) continue;
+    const outer = el.parentElement?.closest(WRAPPER + ',[role="radio"],[role="checkbox"],[role="listbox"]');
+    if (outer && !(isToggle(outer) && el.getAttribute('role') === 'combobox')) continue;
     const type = typeOf(el);
     const styled = ['radio', 'checkbox', 'file'].includes(type);
     if (!visible(el) && !(styled && [...(el.labels || []), el.parentElement].some((l) => l && visible(l)))) continue;
 
     if (type === 'radio') {
-      const container = el.closest('[role="radiogroup"],fieldset') || el.parentElement.parentElement || el.parentElement;
+      let container = el.closest('[role="radiogroup"],fieldset');
+      for (let n = el.parentElement; !container && n && n !== document.body; n = n.parentElement) {
+        if (n.querySelectorAll('input[type="radio"],[role="radio"]').length > 1) container = n;
+      }
+      container ||= el.parentElement;
       const key = el.name ? 'name:' + el.name : 'box:' + idOf(container);
-      const option = ownLabel(el)?.text || textOf(el) || textOf(el.nextSibling) || '';
+      const wrap = el.closest('label'); // 제목 라벨도 첫 선택지를 가리키는 폼이 있어 감싼 글자를 먼저 쓴다
+      const option = (wrap && textOf(wrap)) || ownLabel(el)?.text || textOf(el) || (role(el) ? tidy(el.textContent) : '') || textOf(el.nextSibling) || besideRadio(el);
       const checked = !!el.checked || el.getAttribute('aria-checked') === 'true';
-      const group = radios[key] ??= { first: el, options: [], checked: false };
+      const group = radios[key] ??= { first: el, options: [], selectors: [], checked: false, selected: '' };
       group.options.push(option);
+      group.selectors.push(selectorOf(el));
       group.checked = group.checked || checked;
+      if (checked) group.selected = option;
       if (group.options.length === 1) fields.push({ radioKey: key });
       continue;
     }
@@ -210,6 +256,7 @@
     if (label) used.push(label.node);
     const f = base(el, type, label);
     if (type === 'select') f.options = [...el.options].map((o) => o.text.trim()).filter(Boolean).slice(0, 60);
+    if (type === 'select' && el.selectedIndex === 0) f.selected = tidy(el.options[0].text); // 사이트가 처음부터 골라 둔 첫 선택지
     f.filled = type === 'checkbox' ? !!el.checked || el.getAttribute('aria-checked') === 'true'
       : type === 'select' ? el.selectedIndex > 0 || (!!el.value && !EMPTY_CHOICE.test(tidy(el.selectedOptions[0]?.text || '')))
       : type === 'combobox' ? choiceFilled(el)
@@ -218,10 +265,11 @@
   }
   const resolved = fields.map((f) => {
     if (!f.radioKey) return f;
-    const { first, options, checked } = radios[f.radioKey];
+    const { first, options, selectors, checked, selected } = radios[f.radioKey];
     const box = first.closest('[role="radiogroup"],fieldset');
     const legend = box && [...box.children].find((c) => c.tagName === 'LEGEND');
-    let label = (box && ownLabel(box)) || (legend && usable(textOf(legend)) && hit(legend, textOf(legend))) || tableLabel(first);
+    const title = [...(first.labels || [])].find((l) => !l.contains(first) && usable(textOf(l)) && !options.includes(textOf(l)));
+    let label = (box && ownLabel(box)) || (title && hit(title, textOf(title))) || (legend && usable(textOf(legend)) && hit(legend, textOf(legend))) || tableLabel(first);
     for (let n = first.closest('label') || first; !label && n && n !== document.body; n = n.parentElement) {
       for (let p = n.previousSibling; p; p = p.previousSibling) {
         const t = hasField(p) ? '' : textOf(p);
@@ -229,7 +277,7 @@
       }
     }
     if (label) used.push(label.node);
-    return { ...base(first, 'radio', label), options, filled: checked };
+    return { ...base(first, 'radio', label), options, option_selectors: selectors, selected, filled: checked };
   });
 
   // 라디오 대신 일반 버튼을 나란히 둔 선택지. 저장·이동 버튼과 섞이지 않게 정해진 라벨에서만 찾는다.

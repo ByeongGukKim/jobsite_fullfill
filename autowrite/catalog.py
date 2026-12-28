@@ -40,17 +40,17 @@ KEYS: tuple[Key, ...] = (
     _k("person.address_detail", "text", "상세 주소", "상세주소 나머지주소"),
     _k("person.emergency_phone", "text", "긴급연락처 전화번호", "긴급연락처 비상연락처 비상연락망 긴급연락처번호 긴급연락망"),
     _k("person.emergency_relation", "choice", "긴급연락처와의 관계", "긴급연락처관계 비상연락처관계 긴급연락처와의관계"),
-    _k("person.veteran", "choice", "보훈 대상 여부", "보훈여부 보훈대상 보훈대상여부 보훈 국가보훈 보훈사항 국가보훈대상여부"),
-    _k("person.disability", "choice", "장애 여부", "장애여부 장애 장애사항 장애대상여부 장애인여부"),
+    _k("person.veteran", "choice", "보훈 대상 여부", "보훈여부 보훈대상 보훈대상여부 보훈 국가보훈 보훈사항 보훈정보 국가보훈대상여부"),
+    _k("person.disability", "choice", "장애 여부", "장애여부 장애 장애사항 장애정보 장애대상여부 장애인여부"),
 
-    _k("military.status", "choice", "병역 구분(군필/미필/면제)", "병역구분 병역사항 병역여부 병역 군필여부 군필 병역상태 병역이행여부"),
+    _k("military.status", "choice", "병역 구분(군필/미필/면제)", "병역구분 병역사항 병역여부 병역 군필여부 군필 병역상태 병역정보 병역이행여부"),
     _k("military.service_type", "choice", "복무 구분(현역병/보충역 등)", "복무구분 복무형태 역종 병역유형"),
     _k("military.branch", "choice", "군별(육군/해군/공군)", "군별 군종 군구분 복무군"),
     _k("military.rank", "choice", "계급", "계급 최종계급 전역계급 제대계급"),
     _k("military.specialty", "text", "병과", "병과 주특기 특기"),
     _k("military.discharge_type", "choice", "전역 사유(만기제대 등)", "전역사유 제대사유 제대구분 전역구분"),
-    _k("military.enlist_date", "date", "입대일", "입대일 입대일자 입영일 입대년월 입대연월 입대년월일 복무시작일 복무년월"),
-    _k("military.discharge_date", "date", "전역일", "전역일 전역일자 제대일 제대일자 전역년월 전역연월 제대년월 제대연월 복무종료일"),
+    _k("military.enlist_date", "date", "입대일", "입대일 입대일자 입영일 입대년월 입대연월 입대년월일 복무시작일 복무년월 시작일"),
+    _k("military.discharge_date", "date", "전역일", "전역일 전역일자 제대일 제대일자 전역년월 전역연월 제대년월 제대연월 복무종료일 종료일"),
 
     _k("highschool.name", "text", "고등학교 이름", "고등학교명 고등학교 고교명 학교명 학교 출신고교"),
     _k("highschool.region", "choice", "고등학교 소재지", "고등학교소재지 소재지 지역 학교소재지"),
@@ -58,13 +58,13 @@ KEYS: tuple[Key, ...] = (
     _k("highschool.day_night", "choice", "고등학교 주간/야간", "주야구분 주야간 주간야간"),
     _k("highschool.enter_date", "date", "고등학교 입학일", "입학일 입학년월 입학연월 입학일자 입학년도"),
     _k("highschool.graduate_date", "date", "고등학교 졸업일", "졸업일 졸업예정년월 졸업예정일 졸업년월 졸업연월 졸업일자 졸업년도"),
-    _k("highschool.graduate_status", "choice", "고등학교 졸업 구분", "졸업구분 졸업여부 졸업상태"),
+    _k("highschool.graduate_status", "choice", "고등학교 졸업 구분", "졸업구분 졸업여부 졸업상태 재학상태"),
     _k("highschool.ged", "choice", "고졸 검정고시 여부", "검정고시 검정고시여부 고졸검정고시 대입검정고시"),
 
     _k("univ.name", "text", "대학교 이름", "대학교명 대학교 대학명 학교명 학교"),
     _k("univ.region", "choice", "대학교 소재지", "대학교소재지 소재지 지역 학교소재지"),
-    _k("univ.degree", "choice", "학위(학사 등)", "학위 학위구분 학위과정 취득학위 학력구분"),
-    _k("univ.graduate_status", "choice", "대학교 졸업 구분", "졸업구분 졸업여부 졸업상태"),
+    _k("univ.degree", "choice", "학위(학사 등)", "학위 학위구분 학위과정 취득학위 학력구분 최종학력"),
+    _k("univ.graduate_status", "choice", "대학교 졸업 구분", "졸업구분 졸업여부 졸업상태 재학상태"),
     _k("univ.enter_date", "date", "대학교 입학일", "입학일 입학년월 입학연월 입학일자 입학년도"),
     _k("univ.graduate_date", "date", "대학교 졸업일", "졸업일 졸업예정년월 졸업예정일 졸업년월 졸업연월 졸업일자 졸업년도"),
     _k("univ.day_night", "choice", "대학교 주간/야간", "주야구분 주야간 주간야간"),
@@ -77,15 +77,17 @@ KEYS: tuple[Key, ...] = (
     _k("univ.credits", "text", "총 이수학점", "총이수학점 이수학점 취득학점 총취득학점"),
     _k("univ.major_gpa", "text", "주전공 평점", "주전공평점 전공평점 전공학점 주전공학점"),
     _k("univ.double_major_gpa", "text", "복수전공 평점", "복수전공평점 복수전공학점"),
+    _k("univ.major_gpa_max", "choice", "주전공 평점의 만점 기준", "전공만점 전공평점만점 주전공평점만점"),
+    _k("univ.double_major_gpa_max", "choice", "복수전공 평점의 만점 기준", "복수전공만점 복수전공평점만점"),
 
     _k("cert.name", "text", "자격증 이름", "자격명 자격증명 자격증 자격면허명 자격증명칭 자격종목"),
-    _k("cert.issuer", "text", "자격증 발행기관", "발행기관 발급기관 발행처 발급처 시행기관 주관기관 인증기관"),
+    _k("cert.issuer", "text", "자격증 발행기관", "발행기관 발급기관 발행처 발급처 시행기관 주관기관 인증기관 발행처기관"),
     _k("cert.date", "date", "자격증 취득일", "취득일 취득일자 취득년월 취득연월 발급일 합격일 취득년월일"),
     _k("cert.number", "text", "자격증 번호", "자격번호 자격증번호 등록번호 자격증등록번호 인증번호"),
 
     _k("lang.language", "choice", "외국어 종류", "언어 외국어 외국어명 어학구분 언어명 외국어구분"),
-    _k("lang.test", "choice", "어학시험 이름", "시험명 어학시험 어학시험명 시험종류 시험구분 공인시험명 공인시험"),
-    _k("lang.grade", "choice", "어학 등급/점수", "등급 점수 점수등급 취득점수 점수및등급 등급점수 급수 취득등급"),
+    _k("lang.test", "choice", "어학시험 이름", "시험명 어학시험 어학시험명 시험종류 시험구분 공인시험명 공인시험 시험"),
+    _k("lang.grade", "choice", "어학 등급/점수", "등급 점수 점수등급 취득점수 점수및등급 등급점수 급수 취득등급 점수급 점수및급 점수급수"),
     _k("lang.date", "date", "어학 취득일(시험일)", "취득일 시험일 시험응시일 응시일 시험일자 응시일자 취득일자 취득년월 취득연월"),
     _k("lang.number", "text", "어학 성적 번호", "자격번호 수험번호 등록번호 인증번호 성적표번호 자격증번호"),
 
@@ -141,10 +143,17 @@ _GROUP_PATTERNS: tuple[tuple[str, frozenset[str]], ...] = tuple(
 UNSUPPORTED = re.compile(r"봉사|해외|어학연수|연구실적|논문|특허|인턴|관련활동|^경력|^직장|대학원")
 
 
+def _posting(title: str) -> bool:
+    """'2026 신입/경력 채용'처럼 공고 제목에 든 '경력', '교육' 등은 구역 이름이 아니다."""
+    return bool(re.search(r"채용|모집|공고", title)) and not re.search(r"우대|보훈|장애", title)
+
+
 def career_context(field: dict) -> bool:
     """안쪽 '프로젝트' 제목보다 바깥의 근무 경력 구역을 우선한다."""
     for title in [*field["sections"], field["label"]]:
         text = re.sub(r"\s", "", title)
+        if _posting(text):
+            continue
         if re.search(r"직무경력|근무경력|(?<!수상)경력(사항|기술|정보|이력)|직장|재직|근무처|근무이력|인턴", text):
             return True
         if re.fullmatch(r"[\d.()\-]*경력(사항|상세|입력)?", text):
@@ -162,6 +171,8 @@ def activity_context(field: dict) -> bool:
 def unsupported(sections: list[str], label: str) -> bool:
     for title in sections:
         text = re.sub(r"\s", "", title)
+        if _posting(text):
+            continue
         if UNSUPPORTED.search(text):
             return True
         if groups_of([title]):
@@ -173,6 +184,8 @@ def groups_of(sections: list[str]) -> frozenset[str]:
     """안쪽 제목부터 살펴 처음 알아본 제목의 소속 그룹을 돌려준다."""
     for title in sections:
         text = re.sub(r"\s", "", title)
+        if _posting(text):
+            continue
         found: set[str] = set()
         for pattern, groups in _GROUP_PATTERNS:
             if re.search(pattern, text):

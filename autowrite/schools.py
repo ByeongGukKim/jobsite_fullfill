@@ -258,23 +258,23 @@ def _search(frame, m, value, field, scope, query, popup):
 
 
 def expand_school(page, scan, mappings, master):
-    for group, title in (("highschool", "고등학교"), ("univ", "대학교")):
+    for group, title in (("highschool", "고등학교"), ("univ", "대학교?")):
         if not master.value(group + ".name"):
             continue
-        if any(m.field.get("school_group") == group or (m.key or "").startswith(group+".") for m in mappings):
+        if any(m.field.get("school_group") == group or (m.sure and (m.key or "").startswith(group+".") and m.key != "univ.degree") for m in mappings):
             continue
         buttons = []
         for item in scan["add_buttons"]:
             if item["frame"]:
                 continue
             name = re.sub(r"\s", "", item["text"])
-            if re.fullmatch(rf"\+?{title}(?:학력|정보)?추가", name):
+            if re.fullmatch(rf"\+?{title}(?:학력|정보|학력정보)?추가(?:하기)?", name):
                 buttons.append(item)
             elif re.fullmatch(rf"\+?{title}\*?", name):  # 스캐너가 학력 구역의 추가 버튼으로 확인한 것
                 buttons.append(item)
-            elif re.fullmatch(r"\+?추가", name) and item["sections"][:1] == [title]:
+            elif re.fullmatch(r"\+?추가(?:하기)?", name) and item["sections"] and re.fullmatch(title, item["sections"][0]):
                 buttons.append(item)
         if len(buttons) == 1:
-            click_education(page.locator(buttons[0]["selector"]), rf"\+?(?:(?:{title}(?:학력|정보)?)?추가|{title}\*?)")
+            click_education(page.locator(buttons[0]["selector"]), rf"\+?(?:(?:{title}(?:학력|정보|학력정보)?)?추가(?:하기)?|{title}\*?)")
             return group
     return None

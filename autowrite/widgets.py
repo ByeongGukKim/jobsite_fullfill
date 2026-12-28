@@ -13,6 +13,10 @@ from .schools import MAJORS, SCHOOLS, lookup
 from .values import same
 
 
+_CERT_ADD = r"\+?자격(증|사항|/?면허)?추가(하기)?"
+_LANG_ADD = r"\+?(공인)?(외국어|어학)(시험|성적|사항)?추가(하기)?"
+
+
 def special(m):
     f = m.field
     if f.get("pick") and m.key and m.status == READY and not f["filled"] and not f["disabled"] and m.parts == 1:
@@ -53,7 +57,7 @@ def _pick(frame, m, value):
     page, el = frame.page, field.element_handle()
     around = [el.evaluate_handle("(e,n)=>{while(n--&&e.parentElement)e=e.parentElement;return e}", n).as_element()
               for n in range(1, 10)]
-    items = frame.locator("li button[type=button]:visible, [role=option]:visible")
+    items = frame.locator("li button[type=button]:visible, [role=option]:visible, .ui-autocomplete .ui-menu-item:visible")
     before = items.element_handles()
     # 이미 떠 있던 목록은 세지 않는다
     texts = "(els,old)=>els.map(e=>old.includes(e)?null:e.innerText.trim())"
@@ -68,6 +72,11 @@ def _pick(frame, m, value):
                 break
             previous = rows
         named = [i for i, t in enumerate(rows) if t and re.fullmatch(re.escape(value) + r"(\s*[(\[].*)?", t)]
+        if m.key == "lang.test" and m.language:
+            # "OPIc(영어)"처럼 시험 이름 뒤에 언어가 붙은 목록
+            full = [i for i, t in enumerate(rows) if t and "".join(t.split()) in (value, f"{value}({m.language})")]
+            if len(full) == 1:
+                named, value = full, rows[full[0]]
         if len(named) != 1 or rows[named[0]] != value:
             raise Stop("검색 결과에 같은 이름이 여러 건이거나 정확히 일치하는 것이 없습니다")
         items.nth(named[0]).click(timeout=2000)
@@ -147,9 +156,22 @@ def expand_certificates(page, scan, mappings, master):
     if count >= len(master.lists.get("cert", [])) or any(m.field["filled"] for m in certs):
         return False
     buttons = [b for b in scan["add_buttons"] if b["frame"] == 0 and (
-        re.fullmatch(r"\+?자격(증|사항|면허)?추가", re.sub(r"\s", "", b["text"]))
-        or (groups_of(b["sections"]) == {"cert"} and re.fullmatch(r"\+?\s*추가", b["text"])))]
+        re.fullmatch(_CERT_ADD, re.sub(r"\s", "", b["text"]))
+        or (groups_of(b["sections"]) == {"cert"} and re.fullmatch(r"\+?\s*추가(하기)?", b["text"])))]
     if len(buttons) != 1:
         return False
-    click_button(page.locator(buttons[0]["selector"]), r"\+?(자격(증|사항|면허)?)?추가")
+    click_button(page.locator(buttons[0]["selector"]), _CERT_ADD + r"|\+?추가(하기)?")
+    return True
+
+
+def expand_language(page, scan, mappings, master):
+    """어학 시험 칸이 하나도 없을 때만 한 행을 늘린다. 회화 수준을 적는 '외국어 능력' 행은 대상이 아니다."""
+    if not master.value("lang.test") or any((m.key or "").startswith("lang.") for m in mappings):
+        return False
+    buttons = [b for b in scan["add_buttons"] if b["frame"] == 0 and (
+        re.fullmatch(_LANG_ADD, re.sub(r"\s", "", b["text"]))
+        or (groups_of(b["sections"]) == {"lang"} and re.fullmatch(r"\+?\s*추가(하기)?", b["text"])))]
+    if len(buttons) != 1:
+        return False
+    click_button(page.locator(buttons[0]["selector"]), _LANG_ADD + r"|\+?추가(하기)?")
     return True

@@ -233,6 +233,8 @@ def build_prompt(mappings: list[Mapping]) -> str:
         item = {"i": i, "s": f["sections"], "l": f["label"], "t": f["type"], "r": m.key, "ok": m.sure}
         if f.get("paired_given_name"):
             item["l"] += " (인접한 영문 성 입력칸이 별도로 있음)"
+        if f.get("gpa_pair"):
+            item["l"] += " (취득 평점)" if f["gpa_pair"] == "score" else " (평점의 만점 기준)"
         if f.get("autocomplete"):
             item["autocomplete"] = f["autocomplete"]
         if f.get("school_group"):

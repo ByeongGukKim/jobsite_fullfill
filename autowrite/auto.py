@@ -10,13 +10,13 @@ from playwright.sync_api import Error, Page
 from . import ai
 from .assist import retry_method, suggest
 from .browser import ask, scan_page, sessions
-from .fill import Manual, _fill, _frame, _text, _INVALID, button_looks
+from .fill import Manual, _fill, _frame, _text, _INVALID, button_looks, radio_index
 from .guard import Guard, Stop, click_button, origin, protect_submission
 from .mapper import signature
 from .progress import Stage, control_id, write_report
 from .review import ASK, READY, Store, judge, redact
-from .values import candidates, same
-from .widgets import expand_certificates, fill_widget, special
+from .values import candidates, kept, same
+from .widgets import expand_certificates, expand_language, fill_widget, special
 from .schools import SCHOOLS, expand_school
 
 _EXPIRED = re.compile(r"(?:세션|로그인)(?:이|\s*시간이)?\s*만료\s*(?:되었|됐|되어)")
@@ -36,10 +36,29 @@ def _controls(page):
     return elements.nth(options[0]) if len(options) == 1 else None
 
 
+_AUTH = 'input[type=password]:visible, [autocomplete=one-time-code]:visible'
+_ENTRY = ("접수·인증 화면이라 입력하지 않았습니다. 인증, 동의, 비밀번호와 '지원하기'까지 직접 마치고 "
+          "학력·병역 칸이 있는 지원서 본문이 나오면 다시 시작하세요.")
+
+
+def _entry_screen(page):
+    """본문에 앞서 지원자를 등록하는 화면인지. 여기서는 아무것도 입력하거나 막지 않는다."""
+    if any(frame.locator(_AUTH).count() for frame in page.frames):
+        return True
+    names = page.locator("button:visible,input[type=button]:visible,input[type=submit]:visible,a:visible,[role=button]:visible").evaluate_all(
+        "els => els.map(e => ((e.tagName === 'INPUT' ? e.value : e.innerText) || '').replace(/\\s/g, ''))")
+    if (any(_FINAL.search(n) for n in names) or not any(re.fullmatch(r"지원하기|지원서작성(하기)?", n) for n in names)
+            or not any(re.fullmatch(r"(이메일|메일|휴대폰|휴대전화|본인)?인증(하기|요청)?", n) for n in names)):
+        return False
+    fields = scan_page(page)["fields"]
+    return len(fields) <= 15 and not any(
+        f["type"] == "file" or re.search("학교|학력|전공|병역|자격증|경력", f["label"] + "".join(f["sections"])) for f in fields)
+
+
 def _check_page(page, guard):
     guard.check()
     for frame in page.frames:
-        if frame.locator('input[type=password]:visible, [autocomplete=one-time-code]:visible').count():
+        if frame.locator(_AUTH).count():
             raise Stop("로그인·인증 화면에서는 직접 진행하세요")
         if frame.get_by_text(_EXPIRED).locator("visible=true").count():
             raise Stop("로그인이 만료됐습니다. 다시 로그인한 뒤 실행하세요")
@@ -72,16 +91,13 @@ def _shape(scan):
 def _readback(target):
     return target.evaluate("""el => {
       if (el.matches('input:not([type=radio]),textarea,select')) return el.value;
-      if (el.matches('input[type=radio],[role=radio]')) {
-        const group = el.name ? [...document.getElementsByName(el.name)]
-          : [...el.closest('[role=radiogroup],fieldset').querySelectorAll('input[type=radio],[role=radio]')];
-        return String(group.findIndex(e=>e.checked || e.getAttribute('aria-checked')==='true'));
-      }
       return el.innerText;
     }""")
 
 
 def _shown(frame, field, target):
+    if field["type"] == "radio":
+        return str(radio_index(frame, field))
     return "\n".join(button_looks(frame, field)) if field["type"] == "buttons" else _readback(target)
 
 
@@ -132,7 +148,7 @@ def _verify(page, stage, done):
             try:
                 target = _frame(page, m.field).locator(m.field["selector"])
                 shown = _shown(_frame(page, m.field), m.field, target)
-                if value != shown and not same(master_key, value, shown):
+                if value != shown and not kept(master_key, value, shown):
                     reason = "입력 후 값이 바뀜"
                 elif target.evaluate(_INVALID):
                     reason = "사이트가 입력값을 거부함"
@@ -171,6 +187,15 @@ def _expand_rows(page, master, stage, observe):
         else:
             stage.warnings.append("추가된 학력 행을 확인하지 못했습니다")
             break
+    try:
+        if expand_language(page, scan, mappings, master):
+            page.wait_for_timeout(600)
+            scan, mappings = observe()
+            if not any((m.key or "").startswith("lang.") for m in mappings):
+                stage.warnings.append("추가한 어학 행을 확인하지 못했습니다")
+    except (Error, Stop) as exc:
+        stage.warnings.append("어학 추가 실패 · " + _reason(exc))
+        scan, mappings = observe()
     for _ in range(10):
         try:
             if not expand_certificates(page, scan, mappings, master):
@@ -277,6 +302,7 @@ def _stage(page, guard, master, store, config, provider, stage):
         if m.key in SCHOOLS:
             m.region = master.value(m.key.split(".")[0] + ".region")
         m.track = master.major_tracks.get(m.key)
+        m.language = master.value("lang.language") if m.key == "lang.test" else None
         try:
             actual = _attempt(page, m, m.input_value(master), mappings, retries.get(key))
         except (Manual, Error, Stop) as exc:
@@ -311,6 +337,12 @@ def _stage(page, guard, master, store, config, provider, stage):
 
 
 def run_auto(page: Page, master, folder: Path, config, *, provider=None, max_steps=12, review=None):
+    if _entry_screen(page):
+        write_report(folder, [], _ENTRY)
+        if review:
+            review(_ENTRY)
+        return _ENTRY
+    page.bring_to_front()  # 뒤에 있는 탭은 화면을 그리지 않아 클릭이 끝나지 않는다
     host = page.evaluate("location.hostname")
     store = Store(folder / "auto" / host)
     store.decisions = Store(folder).decisions

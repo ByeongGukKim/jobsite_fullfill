@@ -9,8 +9,9 @@ from pathlib import Path
 
 from . import ai
 from .catalog import BY_KEY, LIST_GROUPS, activity_context, groups_of
-from .mapper import Mapping, assign_indexes, map_fields, normalize, signature, school_date_parts
+from .mapper import Mapping, assign_indexes, map_fields, normalize, signature, school_date_parts, confirms_email
 from .master import Master
+from .values import choose_option
 
 READY, ASK, NO_DATA, KEEP, SKIP = "입력 가능", "확인 필요", "데이터 없음", "이미 입력됨", "대상 아님"
 _SKIP_NOTES = {"essay": "자기소개서", "consent": "동의 항목은 직접 확인", "file": "첨부파일", "section": "마스터에 없는 종류", "dependent": "해당하지 않아 불필요"}
@@ -146,9 +147,14 @@ def judge(scan: dict, master: Master, store: Store, config: dict, use_ai: bool, 
     seen: set[tuple] = set()
     for m in mappings:
         # 일부 사이트는 병역을 '비대상'으로 미리 골라 둔다. 군필자가 그대로 두면 잘못 제출된다.
-        if (m.key == "military.status" and m.field["type"] == "buttons" and m.status == READY
+        if (m.key == "military.status" and m.field["type"] in ("buttons", "radio") and m.status == READY
                 and master.value("military.status") == "군필" and normalize(m.field.get("selected", "")) == "비대상"):
             m.field["filled"], m.field["site_default"] = False, True
+        # 첫 선택지가 '해당 없음'인 목록은 이미 맞는 값이 골라진 상태라 다시 고르지 않는다
+        if (m.status == READY and m.field["type"] == "select" and not m.field.get("filled") and m.field.get("selected")
+                and m.parts == 1 and (value := m.input_value(master))
+                and choose_option(m.key, value, m.field["options"]) == m.field["options"].index(m.field["selected"])):
+            m.field["filled"] = True
         if m.field.get("filled") and m.status in (READY, ASK):
             m.status = KEEP
         if m.status == READY and (m.field.get("disabled") or m.field.get("readonly")):
@@ -157,11 +163,14 @@ def judge(scan: dict, master: Master, store: Store, config: dict, use_ai: bool, 
             m.status, m.note = ASK, "기본주소와 상세주소 구분 필요"
         if m.key and m.status in (READY, KEEP):
             slot = (m.key, m.index, m.part)
+            if m.key == "military.status" and {normalize(o) for o in m.field["options"]} == {"비대상", "대상"}:
+                slot = (m.key, "대상 여부")  # 대상인지 고른 뒤 군필·미필을 따로 고르는 폼
             if m.status == READY and m.key.split(".")[0] in started:
                 m.status, m.note = ASK, "이미 입력한 목록이라 순서를 확정할 수 없음"
-            elif m.status == READY and slot in seen:
+            elif m.status == READY and slot in seen and not confirms_email(m):
                 m.status, m.note = ASK, "같은 항목이 화면에 두 번 나옴"
-            seen.add(slot)
+            if m.sure:  # 뜻이 불확실한 기존 칸 때문에 제대로 알아본 칸을 비워 두지 않는다
+                seen.add(slot)
         if m.status != READY:
             continue
         value = m.input_value(master)

@@ -35,6 +35,8 @@ class Mapping:
     region: str | None = None  # 동명 학교를 구별할 때 쓰는 마스터의 소재지
     picked: object = None  # 검색 목록에서 고른 뒤 입력칸 대신 이름표가 남는 상자
     track: str | None = None  # 전공 검색창에서 먼저 골라야 하는 계열
+    aliases: tuple = ()  # 검색 목록에서 같은 것으로 볼 이름. 앞의 것부터 찾는다
+    major: str = ""  # 계열을 세부 분야로 나눈 목록에서 쓸 전공 이름
 
     def input_value(self, master: Master) -> str | None:
         if self.key == "person.name_ko" and self.parts > 1:
@@ -51,6 +53,7 @@ def normalize(label: str) -> str:
 def variants(text: str) -> list[str]:
     """비교용 표기. "이름 Name"처럼 한글과 영문을 함께 쓰면 한글만 남긴 표기도 만든다."""
     text = re.sub(r"\(\s*(?:ex|예)[.:)\s][^)]*\)", "", text, flags=re.I)
+    text = re.sub(r"(?<=[가-힣)])(?<!주소)\s+\d+\s*\*?\s*$", "", text)  # "대학 전공 1 *"처럼 행 번호가 붙은 라벨
     full = normalize(text)
     hangul = re.sub(r"[a-z]", "", full)
     if hangul == full or len(hangul) < 2 or ("english" in full and "영" not in hangul):
@@ -73,6 +76,8 @@ def signature(field: dict) -> str:
     ]
     if field.get("paired_given_name") or field.get("autocomplete"):
         basis.extend([bool(field.get("paired_given_name")), field.get("autocomplete", "")])
+    if field.get("school_key") or field.get("major_row") is not None:
+        basis.extend([field.get("school_key"), field.get("major_row")])
     if field.get("school_group") or field.get("edu_search"):
         basis.extend([field.get("school_group"), field.get("school_date"), field.get("edu_search")])
     return hashlib.sha256(json.dumps(basis, ensure_ascii=False).encode()).hexdigest()[:20]
@@ -83,11 +88,21 @@ def _assign_parts(fields: list[dict]) -> None:
     groups: dict[tuple, list[dict]] = defaultdict(list)
     for field in fields:
         field["part"], field["parts"] = 0, 1
-        if field["label_group"] and field["type"] not in ("checkbox", "radio", "file", "textarea", "buttons", "menu"):
+        if field["label_group"] and not field.get("pick") and field["type"] not in ("checkbox", "radio", "file", "textarea", "buttons", "menu"):
             groups[(field.get("frame", 0), field["label_group"])].append(field)
     for members in groups.values():
         for n, field in enumerate(members):
             field["part"], field["parts"] = n, len(members)
+
+
+def _pair_periods(fields: list[dict]) -> None:
+    """라벨 없이 안내 문구만 '이수기간'인 칸이 나란히 둘이면 시작일과 종료일이다."""
+    for a, b in zip(fields, fields[1:]):
+        hint = a["placeholder"].strip()
+        if (hint.endswith("기간") and hint == b["placeholder"].strip() and a["sections"] == b["sections"] and a["type"] == b["type"] == "text"
+                and a.get("frame") == b.get("frame") and a["parts"] == b["parts"] == 1 and a["label"] in ("", hint) and b["label"] in ("", hint)):
+            for n, field in enumerate((a, b)):
+                field["label"], field["part"], field["parts"] = hint, n, 2
 
 
 def _split_by_hint(fields: list[dict]) -> None:
@@ -124,8 +139,26 @@ def _score(field: dict) -> list[tuple[float, str]]:
     hints = _hint(field["placeholder"])
     named = [k.key for k in KEYS if (not groups or k.group in groups) and any(h in k.synonyms for h in hints)]
     labels = [v for v in variants(field["label"]) if v]
+    if field["type"] in ("select", "radio", "combobox", "menu", "buttons") and "최종학력" in labels:
+        return [(1.0, "person.education_level")]
+    if (field.get("readonly") or field.get("disabled")) and field["type"] == "text" and any("주소" in t or "우편" in t for t in [*labels, *hints]):
+        name = re.sub(r"[^a-z]", "", field.get("name", "").lower())
+        key = "person.zipcode" if re.search(r"zip|post", name) else "person.address" if re.search(r"addr", name) else None
+        if key and not any("상세" in t or "해외" in t for t in [*labels, *hints]):
+            field["part"], field["parts"] = 0, 1
+            return [(1.0, key)]
+    if field.get("major_row") is not None and field["type"] in ("text", "buttons", "menu"):
+        row = ("univ.major", "univ.double_major")[field["major_row"]] if field["major_row"] < 2 else None
+        return [(1.0, row + {"text": "", "buttons": "_type", "menu": "_track"}[field["type"]])] if row else []
+    if groups == {"lang"} and field["type"] == "text" and "시험" in hints:
+        return [(1.0, "lang.test")]
+    if len(groups) == 1 and field["type"] == "textarea" and groups & {"award", "edu", "activity"} and re.search(
+            r"내용|내역|과정|상세", " ".join([*labels, *hints])):
+        return [(1.0, next(iter(groups)) + ".body")]
     school = groups & {"highschool", "univ"}
-    if len(school) == 1 and field["type"] in ("text", "number", "select", "combobox", "month", "date"):
+    if len(school) == 1 and field.get("school_key"):
+        return [(1.0, f"{next(iter(school))}.{field['school_key']}")]
+    if len(school) == 1 and field["type"] in ("text", "tel", "number", "select", "combobox", "month", "date"):
         group = next(iter(school))
         for tag in [*hints, *labels]:
             if re.fullmatch(r"(고등학교|고교|대학교|대학)?(입학|졸업)(예정)?(일자?|년월?|연월|년도|월|연도|yyyy|mm)", tag):
@@ -138,6 +171,21 @@ def _score(field: dict) -> list[tuple[float, str]]:
                 if "대학" in tag and group != "univ":
                     continue
                 return [(1.0, f"{group}.name")]
+        if group == "univ" and any("학점만점" in t for t in labels):
+            field["part"], field["parts"] = 0, 1
+            return [(1.0, "univ.gpa_max" if field["type"] in ("select", "combobox") else "univ.gpa")]
+        if group == "univ" and "만점기준" in hints and any("전공" in t for t in labels):
+            field["part"], field["parts"] = 0, 1
+            return [(1.0, "univ.major_gpa_max")]
+        if group == "univ" and "전공계열" in {re.sub(r"^대학교?", "", t) for t in labels} and field["type"] != "text":
+            return [(1.0, "univ.major_track")]
+        for tag in labels:
+            bare = re.sub(r"^(?:고등학교|고교|대학교|대학)(?=..)", "", tag)
+            exact = [k.key for k in KEYS if k.group == group and bare in k.synonyms]
+            if bare != tag and len(exact) == 1:
+                return [(1.0, exact[0])]
+            if group == "highschool" and re.search(r"^(고등학교|고교)(학업과정|전공|학과)$", tag):
+                return []  # 고교에는 마스터에 대응하는 값이 없다. 학교 이름으로 오인하지 않게 한다
     if field["type"] == "text":
         hint = normalize(field["placeholder"])
         autocomplete = field.get("autocomplete")
@@ -165,7 +213,8 @@ def _score(field: dict) -> list[tuple[float, str]]:
     scored = []
     for spec in KEYS:
         score = max(_similarity(v, s) for v in labels for s in spec.synonyms) * weight
-        if groups and spec.group not in groups:
+        # 병역을 따로 떼지 않고 인적사항 안에 두는 사이트가 많다
+        if groups and spec.group not in groups and not (spec.group == "military" and "person" in groups):
             score *= 0.6
         if (field["type"] == "textarea") != (spec.kind == "body"):
             # 수상내역 등을 한 줄 칸으로 받는 폼이 있어 본문 키는 약하게만 깎는다
@@ -196,11 +245,17 @@ def _skip_reason(field: dict) -> str | None:
 def assign_indexes(mappings: list[Mapping]) -> None:
     """자격증·수상처럼 반복되는 항목에 몇 번째 데이터인지 매긴다."""
     seen: dict[tuple, int] = defaultdict(int)
+    row = -1
     for m in mappings:
         m.index = 0
-        if m.key and m.key.split(".")[0] in LIST_GROUPS:
+        if m.key == "activity.type":
+            row += 1
+        if row >= 0 and m.key and m.key.startswith("activity."):
+            m.index = row  # 활동 구분에 따라 행마다 칸 구성이 달라, 칸별로 세면 서로 다른 활동이 섞인다
+        elif m.key and m.key.split(".")[0] in LIST_GROUPS:
             slot = (m.key, m.part)
-            m.index = seen[slot]
+            # 고르고 나면 입력칸이 이름표로 바뀌는 사이트에서는, 앞에서 이미 고른 행 수만큼 뒤의 항목이다
+            m.index = seen[slot] + m.field.get("picked_before", {}).get(m.key, 0)
             seen[slot] += 1
 
 
@@ -237,6 +292,7 @@ def school_date_parts(mappings: list[Mapping]) -> None:
 def map_fields(fields: list[dict], *, own_rows=()) -> list[Mapping]:
     _assign_parts(fields)
     _split_by_hint(fields)
+    _pair_periods(fields)
     prepare_education(fields)
     result = []
     for field in fields:
@@ -271,6 +327,20 @@ def map_fields(fields: list[dict], *, own_rows=()) -> list[Mapping]:
                              (m.field.get("frame"), m.field["selector"], m.key, 0) in own_rows)
                         for m in (a, b))):
             a.split_name = b.split_name = True
+    for m in result:
+        options = {normalize(o) for o in m.field["options"]}
+        if m.key and m.key.startswith("military.") and options == {"대상", "비대상"}:
+            m.key, m.sure = "military.subject", True
+        elif not m.skip and m.field["type"] in ("select", "radio") and {"군필", "미필"} <= options:
+            m.key, m.sure = "military.status", True
+        elif not m.skip and m.key == "military.status" and options & {"현역", "현역병"} and not options & {"군필", "미필", "필"}:
+            m.key, m.sure = "military.service_type", True
+    major = None
+    for m in result:
+        if m.key in ("univ.major", "univ.double_major") and m.field["type"] == "text":
+            major = m.key
+        elif major and not m.skip and m.field["type"] == "select" and normalize(m.field["label"]) == "전공군":
+            m.key, m.sure = major + "_track", True
     school_date_parts(result)
     assign_indexes(result)
     return result

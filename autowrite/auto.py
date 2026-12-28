@@ -15,9 +15,9 @@ from .guard import Guard, Stop, click_button, origin, protect_submission
 from .mapper import signature
 from .progress import Stage, control_id, write_report
 from .review import ASK, READY, Store, judge, redact
-from .values import candidates, same
-from .widgets import expand_certificates, fill_widget, special
-from .schools import SCHOOLS, expand_school
+from .values import candidates, choose_option, same
+from .catalog import BY_KEY, LIST_GROUPS
+from .widgets import fill_widget, next_row, press_add, special
 
 _EXPIRED = re.compile(r"(?:세션|로그인)(?:이|\s*시간이)?\s*만료\s*(?:되었|됐|되어)")
 _NEXT = r"다음(?:단계|페이지|으로)?|next(?:step)?"
@@ -49,19 +49,77 @@ def _check_page(page, guard):
 
 def _allowed(m, guard):
     f = m.field
-    return (not m.skip and not f["filled"] and not f["disabled"]
+    return (not m.skip and not f["filled"] and (not f["disabled"] or special(m) == "postcode")
             and f["type"] not in ("file", "checkbox")
             and not _EXCLUDE.search(" ".join([f["label"], f["placeholder"], f["name"], *f["options"]]))
             and (not f["frame"] or origin(f["frame_url"]) == guard.site))
 
 
-def _snapshot(page, master, store, guard, suggestions=None, own_rows=None):
+_SHOWN = """selectors => selectors.map(s => {
+  const el = document.querySelector(s);
+  if (!el) return '';
+  if (el.tagName === 'SELECT') return el.selectedOptions[0]?.text.trim() || '';
+  if (el.type === 'radio') {
+    const on = el.name ? [...document.getElementsByName(el.name)].findIndex(e => e.checked) : -1;
+    return on < 0 ? '' : '#' + on;
+  }
+  return el.matches('input:not([type=checkbox],[type=file],[type=password]),textarea') ? el.value : '';
+})"""
+
+
+def _shown_values(page, scan):
+    """이미 채워진 칸에 보이는 값. 마스터와 비교하는 데만 쓰고 저장하거나 보내지 않는다."""
+    out, frames = {}, {}
+    for f in scan["fields"]:
+        if f["type"] == "buttons":
+            out[f["frame"], f["selector"]] = f.get("selected", "")
+        elif f["filled"]:
+            frames.setdefault(f["frame"], []).append(f)
+    for number, fields in frames.items():
+        for f, text in zip(fields, page.frames[number].evaluate(_SHOWN, [f["selector"] for f in fields])):
+            if f["type"] == "radio" and text.startswith("#"):
+                n = int(text[1:])
+                text = f["options"][n] if n < len(f["options"]) else ""
+            out[f["frame"], f["selector"]] = text
+    return out
+
+
+def _differs(m, shown, master):
+    """기존 값이 마스터와 확실히 다른지. 모양이 달라 비교할 수 없으면 다르다고 하지 않는다."""
+    text = shown.get((m.field["frame"], m.field["selector"]))
+    value = m.input_value(master) if m.key and m.sure and not m.skip else None
+    if not text or not value or (m.key.split(".")[0] in LIST_GROUPS and m.key != "activity.type"):
+        return False
+    if m.field["type"] in ("select", "radio", "buttons"):
+        if m.parts > 1:
+            return False
+        index = choose_option(m.key, value, m.field["options"], m.aliases, m.major)
+        return index is not None and "".join(m.field["options"][index].split()) != "".join(text.split())
+    if m.field["type"] not in ("text", "email", "tel", "number", "date", "month") or BY_KEY[m.key].kind == "choice" or special(m) or m.key in _FREE_TEXT:
+        return False
+    expected = candidates(m, value, [])
+    return bool(expected) and not any(same(m.key, x, text) for x in expected)
+
+
+# 사이트가 캠퍼스·영문 등을 붙여 보여 주어 글자만으로는 다르다고 할 수 없는 칸
+_FREE_TEXT = {"highschool.name", "univ.name", "univ.major", "univ.double_major", "univ.minor", "person.address", "person.address_detail",
+              "person.nationality", "person.name_en", "person.name_en_first", "person.name_en_last"}
+
+
+def _snapshot(page, master, store, guard, suggestions=None, own_rows=None, opened=(), picked=()):
     _check_page(page, guard)
     scan = redact(scan_page(page), master)
     if scan["failed_frames"] or scan["blind"]:
         raise Stop("읽지 못한 프레임 또는 블라인드 채용 안내가 있어 확인이 필요합니다")
-    mappings, _ = judge(scan, master, store, {}, False, suggestions=suggestions or {}, own_rows=own_rows)
-    return scan, mappings
+    for f in scan["fields"]:
+        if f["pick"] and not f["frame"]:
+            counts = f["picked_before"] = {}
+            for key, box in picked:
+                if box.evaluate("(b,s)=>{const f=document.querySelector(s);return b.isConnected&&!!f&&!!(b.compareDocumentPosition(f)&4)}", f["selector"]):
+                    counts[key] = counts.get(key, 0) + 1
+    mappings, _ = judge(scan, master, store, {}, False, suggestions=suggestions or {}, own_rows=own_rows,
+                        shown=(shown := _shown_values(page, scan)), opened=opened)
+    return scan, mappings, shown
 
 
 def _shape(scan):
@@ -71,7 +129,8 @@ def _shape(scan):
 
 def _readback(target):
     return target.evaluate("""el => {
-      if (el.matches('input:not([type=radio]),textarea,select')) return el.value;
+      if (el.tagName === 'SELECT') return el.selectedOptions[0]?.text.trim() || '';
+      if (el.matches('input:not([type=radio]),textarea')) return el.value;
       if (el.matches('input[type=radio],[role=radio]')) {
         const group = el.name ? [...document.getElementsByName(el.name)]
           : [...el.closest('[role=radiogroup],fieldset').querySelectorAll('input[type=radio],[role=radio]')];
@@ -85,20 +144,20 @@ def _shown(frame, field, target):
     return "\n".join(button_looks(frame, field)) if field["type"] == "buttons" else _readback(target)
 
 
-def _attempt(page, m, value, mappings, method):
+def _attempt(page, m, value, mappings, method, master):
     frame = _frame(page, m.field)
     target = frame.locator(m.field["selector"])
-    if target.count() != 1 or not target.is_enabled():
+    kind = special(m)
+    if target.count() != 1 or not (target.is_enabled() or kind == "postcode"):
         raise Manual("입력 대상이 변경됨")
     if m.field["type"] != "radio" and not target.is_visible():
         raise Manual("입력 대상이 보이지 않음")
     if target.evaluate("""e=>!!e.closest('a,button:not([type=button]),[role=dialog]')
           || e.matches('input:is([type=password],[type=file],[type=hidden],[type=submit])')"""):
         raise Manual("허용되지 않은 입력 대상")
-    kind = special(m)
     formats = [x.field["value_format"] for x in mappings if x.field.get("value_format")]
     if kind:
-        value = fill_widget(frame, m, value, kind) or value
+        value = fill_widget(frame, m, value, kind, master) or value
         if m.picked:
             return value
     elif method == "type":
@@ -126,7 +185,7 @@ def _verify(page, stage, done):
                 reason = "입력 결과를 다시 읽지 못함"
         elif key not in stage.current:
             reason = "입력한 칸이 사라짐"
-        elif not m.field["filled"]:
+        elif not m.field["filled"] and m.field["type"] != "select":
             reason = "입력한 값이 지워짐"
         else:
             try:
@@ -152,52 +211,55 @@ def _reason(exc):
     return str(exc).split(":")[0]
 
 
-def _expand_rows(page, master, stage, observe):
-    scan, mappings = observe()
-    for _ in range(2):
+def _expand_rows(page, master, stage, observe, current=None):
+    """마스터 항목 수만큼 행을 추가하고, 새로 생긴 칸을 기록한다."""
+    scan, mappings = current or observe()
+    while found := next_row(scan, mappings, master, stage.clicks, stage.opened):
+        group, button = found
+        stage.clicks[group] += 1
+        before = {(f["frame"], f["selector"]) for f in scan["fields"]}
         try:
-            group = expand_school(page, scan, mappings, master)
+            page.evaluate("()=>document.querySelectorAll('input,select,textarea,button').forEach(e=>{e.__awOld=true})")
+            press_add(page, button)
+            new = _new_fields(page, before, len(scan["fields"]))
         except (Error, Stop) as exc:
-            stage.warnings.append("학력 추가 실패 · " + _reason(exc))
+            stage.warnings.append("행 추가 실패 · " + _reason(exc))
+            stage.clicks[group] = 99
             scan, mappings = observe()
-            break
-        if not group:
-            break
-        for _ in range(10):
-            page.wait_for_timeout(200)
-            scan, mappings = observe()
-            if any(m.field.get("school_group") == group or (m.key or "").startswith(group+".") for m in mappings):
-                break
-        else:
-            stage.warnings.append("추가된 학력 행을 확인하지 못했습니다")
-            break
-    for _ in range(10):
-        try:
-            if not expand_certificates(page, scan, mappings, master):
-                break
-        except (Error, Stop) as exc:
-            stage.warnings.append("자격증 추가 실패 · " + _reason(exc))
-            scan, mappings = observe()
-            break
-        before = sum(m.key == "cert.name" for m in mappings)
-        page.wait_for_timeout(500)
+            continue
+        if not new:
+            stage.warnings.append("추가한 행을 확인하지 못했습니다")
+            stage.clicks[group] = 99
+        # 접혀 있던 저장 내용이 펼쳐진 것이면 글자가 이미 들어 있다. 그 칸은 사용자가 넣은 값으로 본다.
+        elif not any(f["filled"] and f["type"] in ("text", "textarea", "tel", "email", "number", "date", "month") for f in new):
+            stage.opened |= {(f["frame"], f["selector"]) for f in new}
         scan, mappings = observe()
-        if sum(m.key == "cert.name" for m in mappings) != before + 1:
-            stage.warnings.append("추가한 자격증 행을 확인하지 못했습니다")
-            break
     return scan, mappings
 
 
+def _new_fields(page, before, count):
+    previous = None
+    for _ in range(15):
+        page.wait_for_timeout(250)
+        fields = scan_page(page)["fields"]
+        if len(fields) > count and len(fields) == previous:
+            old = page.evaluate("ss=>ss.map(s=>!!document.querySelector(s)?.__awOld)", [f["selector"] for f in fields])
+            return [f for f, was in zip(fields, old) if f["frame"] == 0 and not was and (f["frame"], f["selector"]) not in before]
+        previous = len(fields)
+    return []
+
+
 def _stage(page, guard, master, store, config, provider, stage):
-    answers, done, own_rows = {}, {}, set()
+    answers, done, own_rows, picked = {}, {}, set(), []
     url = page.url
     pages = set(page.context.pages)
 
     def observe():
         if page.url != url or set(page.context.pages) != pages:
             raise Stop("입력 중 화면 또는 열린 탭이 변경됐습니다")
-        scan, mappings = _snapshot(page, master, store, guard, answers, own_rows)
+        scan, mappings, shown = _snapshot(page, master, store, guard, answers, own_rows, stage.opened, picked)
         stage.observe(scan, mappings, master)
+        stage.differs = {key for m in mappings if (key := control_id(m)) in stage.preserved and _differs(m, shown, master)}
         return scan, mappings
 
     scan, mappings = _expand_rows(page, master, stage, observe)
@@ -214,7 +276,7 @@ def _stage(page, guard, master, store, config, provider, stage):
             if key in stage.preserved or key in done:
                 continue
             if not _allowed(m, guard):
-                if not m.field["filled"] and not m.skip:
+                if not m.field["filled"] and not m.skip and not stage.attempts[key]:
                     stage.notes[key] = "자동 조작 제외 항목"
                 continue
             if m.status == READY or special(m):
@@ -269,16 +331,21 @@ def _stage(page, guard, master, store, config, provider, stage):
 
         pending = fresh or retry_queue
         if not pending:
-            break
-        m = min(pending, key=lambda x: (bool(special(x)), special(x) == "school", (x.key or "").endswith("major")))
+            # 최종학력을 고른 뒤에야 학교 칸이나 추가 버튼이 나오는 사이트가 있다
+            clicks = stage.clicks.total()
+            scan, mappings = _expand_rows(page, master, stage, observe, (scan, mappings))
+            if stage.clicks.total() == clicks:
+                break
+            settled = False
+            continue
+        m = min(pending, key=lambda x: (special(x) != "postcode", bool(special(x)), special(x) in ("school", "search"),
+                                        (x.key or "").endswith("major")))
+        kind = special(m)
         key = control_id(m)
         stage.attempts[key] += 1
         settled = False
-        if m.key in SCHOOLS:
-            m.region = master.value(m.key.split(".")[0] + ".region")
-        m.track = master.major_tracks.get(m.key)
         try:
-            actual = _attempt(page, m, m.input_value(master), mappings, retries.get(key))
+            actual = _attempt(page, m, m.input_value(master), mappings, retries.get(key), master)
         except (Manual, Error, Stop) as exc:
             reason = _reason(exc)
             stage.failures[key] = reason
@@ -293,6 +360,22 @@ def _stage(page, guard, master, store, config, provider, stage):
         else:
             done[key] = (m.key, actual)
             own_rows.add((key[0], key[1], m.key, m.index))
+            if m.picked:
+                picked.append((m.key, m.picked))
+            if kind in ("pick", "search", "school"):
+                # 고르면 사이트가 발급기관 등을 함께 채우기도 한다. 사용자가 넣은 값으로 세지 않는다
+                before = {(x.field["frame"], x.field["selector"]) for x in mappings if x.field["filled"]}
+                stage.opened |= {(f["frame"], f["selector"]) for f in scan_page(page)["fields"] if f["filled"]} - before - {key[:2]}
+            if kind == "postcode":  # 주소 검색 한 번으로 우편번호와 기본주소가 함께 채워진다
+                for pair in mappings:
+                    other = control_id(pair)
+                    if pair is not m and other not in done and special(pair) == "postcode":
+                        if text := _readback(_frame(page, pair.field).locator(pair.field["selector"])):
+                            stage.attempts[other] += 1
+                            if same(pair.key, pair.input_value(master) or "", text):
+                                done[other] = (pair.key, text)
+                            else:
+                                stage.failures[other] = "검색으로 들어간 주소가 마스터와 다름"
         scan, mappings = observe()
     else:
         raise Stop("화면 내 반복 제한에 도달했습니다")
@@ -303,7 +386,8 @@ def _stage(page, guard, master, store, config, provider, stage):
         raise Stop("기존 입력란이 사라졌거나 비어 있습니다")
     if unresolved := stage.failures.keys() - stage.verified:
         raise Stop("입력 결과를 직접 확인하세요 · " + stage.failures[next(iter(unresolved))])
-    if any(m.field["required"] and not m.field["filled"] and not m.field["disabled"] for m in mappings):
+    if any(m.field["required"] and not m.field["filled"] and not m.field["disabled"]
+           and control_id(m) not in stage.verified for m in mappings):
         raise Stop("필수 입력란 또는 동의 항목을 직접 확인하세요")
     if page.locator(':invalid:is(input,select,textarea):visible, [aria-invalid=true]:visible').count():
         raise Stop("화면에 유효성 오류가 있습니다")

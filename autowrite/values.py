@@ -14,23 +14,45 @@ _OPTIONS: dict[str, dict[str, str]] = {
     "person.nationality": {"대한민국": "대한민국 한국 내국인 korea southkorea republicofkorea"},
     "person.emergency_relation": {"모": "모 어머니 모친", "부": "부 아버지 부친"},
     "person.veteran": {"비대상": _NEGATIVE},
-    "person.disability": {"비대상": _NEGATIVE},
+    "person.residence": {"대한민국": "대한민국 한국 korea southkorea republicofkorea"},
+    "person.education_level": {"학사": "학사 대학학사 대학교학사 대학교졸업 대학교4년제 4년제대학교"},
+    "person.disability": {"비대상": _NEGATIVE + " 비장애 비장애인"},
     "military.status": {"군필": "군필 필 병역필 복무필 군필자 이행"},
     "military.service_type": {"현역병": "현역 현역병"},
     "military.discharge_type": {"만기제대": "만기 만기제대 만기전역"},
     "highschool.region": {"서울특별시": "서울 서울시 서울특별시"},
-    "highschool.track": {"인문계": "인문 인문계 인문계열"},
+    "highschool.track": {"인문계": "인문 인문계 인문계열 문과 인문사회 인문사회계열"},
     "highschool.ged": {"비해당": _NEGATIVE},
     "univ.region": {"경기도": "경기 경기도"},
-    "univ.degree": {"학사": "학사 학사과정"},
-    "univ.transfer": {"비해당": _NEGATIVE + " 편입안함"},
+    "univ.degree": {"학사": "학사 학사과정 대학학사 대학교학사"},
+    "univ.transfer": {"비해당": _NEGATIVE + " 편입안함 입학 신입 신입학"},
     "lang.grade": {"IH": "ih intermediatehigh"},
 }
 
 
-def choose_option(key: str, value: str, options: list[str]) -> int | None:
+_TRACKS = {"자연과학계열": "자연 자연계 자연계열 자연과학 자연과학계열", "공학계열": "공학 공학계 공학계열"}
+
+
+def _track(value: str, major: str, options: list[str]) -> int | None:
+    """전공 계열. '자연계열ㅣ수학/물리', '자연계열(수학·물리)'처럼 나뉜 목록은 전공 이름까지 맞는 하나만 고른다."""
+    words = {normalize(value), *_TRACKS.get(value, "").split()}
+    parts = [[normalize(p) for p in re.split(r"[ㅣ|>(]", o, maxsplit=1)] for o in options]
+    plain = [i for i, p in enumerate(parts) if len(p) == 1 and p[0] in words]
+    if not plain and value == "공학계열":  # 공학을 따로 두지 않고 '이공계열'로 묶은 사이트
+        plain = [i for i, p in enumerate(parts) if p == ["이공계열"]]
+    stem = re.sub(r"(학과|학부|전공|과)$", "", major or "")
+    stem = stem if stem.endswith("학") else stem + "학"
+    fine = [i for i, o in enumerate(options) if len(parts[i]) == 2 and parts[i][0] in words
+            and stem in re.split(r"[ㅣ|>/,·.()\s]+", o)[1:]]
+    found = plain or fine
+    return found[0] if len(found) == 1 else None
+
+
+def choose_option(key: str, value: str, options: list[str], aliases=(), major: str = "") -> int | None:
     """값과 같은 뜻인 선택지의 번호. 정확히 하나일 때만 고른다."""
-    wanted = {normalize(value)}
+    if key.endswith("_track"):
+        return _track(value, major, options)
+    wanted = {normalize(value), *map(normalize, aliases)}
     for canonical, words in _OPTIONS.get(key, {}).items():
         if normalize(canonical) == normalize(value):
             wanted |= set(words.split())
@@ -56,7 +78,7 @@ def date_formats(field: dict, page_formats: list[str]) -> list[str]:
     if match := re.search(r"YYYY([.\-/]?)MM(?:\1DD)?", hint):
         return [match.group(0)]
     limit = field.get("max_length")
-    month_only = limit in (6, 7) or (limit is None and bool(re.search(r"년월|연월", field["label"])))
+    month_only = limit in (6, 7) or (limit is None and bool(re.search(r"(?:년월|연월)(?!일)", field["label"])))
     if limit == 4:
         return ["YYYY"]
     if limit in (6, 8):
@@ -101,8 +123,26 @@ def candidates(m: Mapping, value: str, page_formats: list[str]) -> list[str]:
     return [value] if parts == 1 else []
 
 
+_SIDO = {"특별자치시": "", "특별자치도": "", "특별시": "", "광역시": "", "충청북도": "충북", "충청남도": "충남", "전라북도": "전북",
+         "전라남도": "전남", "경상북도": "경북", "경상남도": "경남", "경기도": "경기", "강원도": "강원", "제주도": "제주"}
+
+
+def address_key(text: str) -> str:
+    """'서울특별시 강남구 A로 1 (B동, C아파트)'와 '서울 강남구 A로 1'을 같게 본다."""
+    head, _, rest = re.sub(r"\s*\([^()]*\)\s*$", "", (text or "").strip()).partition(" ")
+    for long, short in _SIDO.items():
+        head = head.replace(long, short)
+    return re.sub(r"\s+", " ", f"{head} {rest}").strip()
+
+
 def same(key: str, typed: str, shown: str) -> bool:
     """사이트가 구분 기호를 바꾸는 것은 허용하고, 내용이 바뀌면 다르다고 본다."""
     if BY_KEY[key].kind == "date" or key in ("person.phone", "person.emergency_phone"):
-        return re.sub(r"\D", "", typed) == re.sub(r"\D", "", shown) != ""
+        a, b = re.sub(r"\D", "", typed), re.sub(r"\D", "", shown)
+        # 연·월만 받는 칸은 날짜의 앞 여섯 자리만 보여준다
+        return b != "" and (a == b or (BY_KEY[key].kind == "date" and len(a) == 8 and len(b) == 6 and a.startswith(b)))
+    if key == "person.address":
+        return address_key(typed) == address_key(shown) != ""
+    if key == "edu.hours":
+        return typed.replace(",", "") == shown.replace(",", "") != ""
     return re.sub(r"\r\n?", "\n", typed).strip() == re.sub(r"\r\n?", "\n", shown).strip()

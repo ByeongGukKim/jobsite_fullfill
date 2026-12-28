@@ -129,15 +129,15 @@ def _text(target: Locator, m: Mapping, value: str, formats: list[str], *, sequen
 
 
 def _pick(m: Mapping, value: str, options: list[str]) -> int:
-    index = choose_option(m.key, value, options)
+    index = choose_option(m.key, value, options, m.aliases, m.major)
     if index is None:
         raise Manual("맞는 선택지를 정하지 못함: " + ", ".join(o for o in options if o)[:80])
     return index
 
 
 def _select(target: Locator, m: Mapping, value: str) -> str:
-    if target.evaluate(r"""el => el.selectedIndex > 0 || (!!el.value &&
-        !/^(-+|선택|선택하세요|선택해\s?주세요|select.*|YYYY|MM|(?:연도|년도?|월)(?:\s*선택)?)?$/i.test(
+    if not m.field.get("site_default") and target.evaluate(r"""el => el.selectedIndex > 0 || (!!el.value &&
+        !/^(-+|선택|선택하세요|선택해\s?주세요|select.*|YYYY|MM|(?:연도|년도?|월)(?:\s*선택)?|.{1,30}선택(?:\s?(?:하세요|하십시오|해\s?주세요))?\.?|.{1,30}\*)?$/i.test(
           el.selectedOptions[0]?.text.trim() || ''))"""):
         raise Manual("이미 값이 있어 건드리지 않음")
     options = target.evaluate("el => [...el.options].map(o => o.text.trim())")
@@ -160,7 +160,7 @@ def _radio(frame: Frame, first: Locator, m: Mapping, value: str) -> str:
     if group.count() != len(options):
         raise Manual("선택지 구조를 알 수 없음")
     checked = "el => !!el.checked || el.getAttribute('aria-checked') === 'true'"
-    if any(group.nth(i).evaluate(checked) for i in range(len(options))):
+    if not m.field.get("site_default") and any(group.nth(i).evaluate(checked) for i in range(len(options))):
         raise Manual("이미 값이 있어 건드리지 않음")
     choice = group.nth(index)
     label = choice.locator("xpath=ancestor::label[1]")
@@ -206,7 +206,7 @@ def _menu(target: Locator, m: Mapping, value: str) -> str:
     """안내 문구가 적힌 버튼을 눌러 새로 나타난 목록에서만 고른다."""
     page = target.page
     text = "".join(target.inner_text().split())
-    if not text.rstrip(".").endswith("선택해주세요"):
+    if not text.rstrip(".").endswith("선택해주세요") and text not in ("만점기준", "전공계열", "등급"):
         raise Manual("이미 값이 있어 건드리지 않음")
     target.evaluate("""(b, args) => {
       b.dataset.awMenu = args[0];

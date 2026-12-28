@@ -6,27 +6,39 @@ import re
 
 from playwright.sync_api import Error
 
-from .catalog import BY_KEY, groups_of
-from .guard import LOOKUPS, Stop, click_button
+from .catalog import BY_KEY, LIST_GROUPS
+from .guard import LOOKUPS, Stop, click_button, click_education
+from .mapper import normalize
+from .popups import calendar, postcode, search
 from .review import ASK, READY
 from .schools import MAJORS, SCHOOLS, lookup
 from .values import same
 
 
+def whole_date(m):
+    """'복무기간' 라벨 하나에 시작일과 종료일 칸이 하나씩 있으면 칸마다 날짜 전체가 들어간다."""
+    return m.parts == 1 or (m.parts == 2 and normalize(m.field["label"]).endswith("기간"))
+
+
 def special(m):
     f = m.field
+    if m.key in ("person.zipcode", "person.address") and m.sure and not f["filled"] and f["type"] == "text" and (
+            f["readonly"] or f["disabled"]) and not f["searchable"] and m.status in (ASK, READY):
+        return "postcode"
     if f.get("pick") and m.key and m.status == READY and not f["filled"] and not f["disabled"] and m.parts == 1:
         return "pick"
-    if not m.key or not m.sure or f["filled"] or f["disabled"] or m.parts != 1:
+    if not m.key or not m.sure or f["filled"] or f["disabled"]:
         return None
+    if f["readonly"] and m.status == ASK and BY_KEY[m.key].kind == "date" and whole_date(m):
+        return "date"
+    if m.parts != 1:
+        return None
+    if f.get("lookup") and not f.get("edu_search") and m.status in (ASK, READY) and m.key in (
+            *SCHOOLS, *MAJORS, "cert.name", "person.nationality"):
+        return "search"
     if (m.key in SCHOOLS | MAJORS and not f["searchable"] and
             (f["readonly"] or f.get("edu_search")) and m.status in (ASK, READY)):
         return "school"
-    if f["readonly"] and m.status == ASK:
-        if BY_KEY[m.key].kind == "date":
-            return "date"
-        if m.key == "person.address":
-            return "lookup"
     if f["searchable"] and m.status == READY and m.key in (
         *SCHOOLS, *MAJORS, "person.address", "cert.name"
     ):
@@ -53,34 +65,60 @@ def _pick(frame, m, value):
     page, el = frame.page, field.element_handle()
     around = [el.evaluate_handle("(e,n)=>{while(n--&&e.parentElement)e=e.parentElement;return e}", n).as_element()
               for n in range(1, 10)]
-    items = frame.locator("li button[type=button]:visible, [role=option]:visible")
+    # 화면 아래에 붙은 저장 막대가 목록을 가리지 않게 가운데로 올린다
+    el.evaluate("e=>e.scrollIntoView({block:'center'})")
+    items = frame.locator("li button[type=button]:visible, [role=option]:visible, ul.ui-autocomplete:visible li")
     before = items.element_handles()
     # 이미 떠 있던 목록은 세지 않는다
     texts = "(els,old)=>els.map(e=>old.includes(e)?null:e.innerText.trim())"
+
+    def registered(name):
+        if el.evaluate("e=>e.isConnected"):
+            return el.input_value() == name and not any(items.evaluate_all(texts, before))
+        box = next((a for a in around if a.evaluate("e=>e.isConnected")), None)
+        if box and name in box.inner_text().split("\n"):
+            m.picked = box  # 고르면 입력칸이 이름표로 바뀌는 사이트. 이후에는 이 상자의 글자로 확인한다
+            return True
+        return False
+
     LOOKUPS.add(page.context)
     try:
-        field.fill(value, timeout=2000)
-        previous, rows = None, []
-        for _ in range(14):
-            page.wait_for_timeout(400)
-            rows = items.evaluate_all(texts, before)
-            if any(rows) and rows == previous:
+        wanted, index, rows = m.aliases or (value,), None, []
+        for query in dict.fromkeys(re.sub(r"\(.*\)$|_.*$", "", q) if q != value else q for q in wanted):
+            field.fill(query, timeout=2000)
+            previous, rows = None, []
+            for _ in range(14):
+                page.wait_for_timeout(400)
+                rows = items.evaluate_all(texts, before)
+                if any(rows) and rows == previous:
+                    break
+                previous = rows
+            if m.aliases:
+                for name in wanted:
+                    found = [i for i, t in enumerate(rows) if t and normalize(t) == normalize(name)]
+                    if len(found) == 1:
+                        index = found[0]
+                        break
+            else:
+                named = [i for i, t in enumerate(rows) if t and re.fullmatch(re.escape(value) + r"(\s*[(\[].*)?", t)]
+                exact = [i for i in named if rows[i] == value]
+                # 학교는 '○○고(부산)'처럼 붙은 말이 다른 학교를 뜻하지만, 전공은 이름이 똑같은 것이 하나면 그것이다
+                index = exact[0] if len(exact) == 1 and (len(named) == 1 or m.key in MAJORS) else None
+            if index is not None:
                 break
-            previous = rows
-        named = [i for i, t in enumerate(rows) if t and re.fullmatch(re.escape(value) + r"(\s*[(\[].*)?", t)]
-        if len(named) != 1 or rows[named[0]] != value:
+        if index is None:
             raise Stop("검색 결과에 같은 이름이 여러 건이거나 정확히 일치하는 것이 없습니다")
-        items.nth(named[0]).click(timeout=2000)
-        for _ in range(15):
+        chosen = rows[index]
+        try:
+            items.nth(index).click(timeout=2000)
+        except Error:
+            # 누르는 순간 목록이 사라져 클릭이 끝났다는 응답을 못 받는 사이트가 있다. 아래에서 실제로 등록됐는지 본다.
+            if el.evaluate("e=>e.isConnected") and items.count() > index and items.nth(index).inner_text().strip() == chosen:
+                items.nth(index).evaluate("e=>e.click()")
+        for _ in range(20):
             page.wait_for_timeout(100)
-            if el.evaluate("e=>e.isConnected"):
-                if el.input_value() == value and not any(items.evaluate_all(texts, before)):
-                    return value
-                continue
-            box = next((a for a in around if a.evaluate("e=>e.isConnected")), None)
-            if box and value in box.inner_text().split("\n"):
-                m.picked = box  # 고르면 입력칸이 이름표로 바뀌는 사이트. 이후에는 이 상자의 글자로 확인한다
-                return value
+            if registered(chosen):
+                return chosen
         raise Stop("고른 검색 결과가 등록되지 않았습니다")
     except (Stop, Error):
         if el.evaluate("e=>e.isConnected"):
@@ -91,9 +129,13 @@ def _pick(frame, m, value):
         LOOKUPS.discard(page.context)
 
 
-def fill_widget(frame, m, value, kind):
+def fill_widget(frame, m, value, kind, master=None):
+    if kind == "postcode" and (m.key == "person.zipcode" or master.value("person.zipcode")):
+        return postcode(frame, m, master)
     if kind == "pick":
         return _pick(frame, m, value)
+    if kind == "search":
+        return search(frame, m, value)
     if kind == "school":
         return lookup(frame, m, value)  # 캠퍼스가 붙은 이름을 고를 수 있어 실제로 고른 이름을 돌려준다
     el = frame.locator(m.field["selector"])
@@ -104,6 +146,8 @@ def fill_widget(frame, m, value, kind):
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", iso):
             raise Stop("달력 날짜가 불명확합니다")
         el.click(timeout=2000)
+        if shown := calendar(frame, m, value):
+            return shown
         cell = frame.locator(f'[data-date="{iso}"]:visible, [role=gridcell][aria-label="{iso}"]:visible')
         cell.first.wait_for(timeout=1800)
         if cell.count() != 1 or not cell.evaluate("""e =>
@@ -131,25 +175,67 @@ def fill_widget(frame, m, value, kind):
         if query.count() != 1 or query.input_value():
             raise Stop("검색어 칸을 확인하세요")
         query.fill(value, timeout=2000)
-        search = dialog.get_by_role("button", name="검색", exact=True)
-        if search.count():
-            click_button(search, "검색")
+        submit = dialog.get_by_role("button", name="검색", exact=True)
+        if submit.count():
+            click_button(submit, "검색")
         _single_option(dialog, value)
     frame.page.wait_for_timeout(250)
     if not same(m.key, value, el.input_value(timeout=1500)) or el.evaluate("e=>e.getAttribute('aria-invalid')==='true'"):
         raise Stop("검색 또는 달력 선택값이 유지되지 않았습니다")
 
 
-def expand_certificates(page, scan, mappings, master):
-    """기입된 행이 없는 경우에만 한 행을 늘리고 호출자가 다시 스캔한다."""
-    certs = [m for m in mappings if m.key and m.key.startswith("cert.")]
-    count = sum(m.key == "cert.name" for m in certs)
-    if count >= len(master.lists.get("cert", [])) or any(m.field["filled"] for m in certs):
-        return False
-    buttons = [b for b in scan["add_buttons"] if b["frame"] == 0 and (
-        re.fullmatch(r"\+?자격(증|사항|면허)?추가", re.sub(r"\s", "", b["text"]))
-        or (groups_of(b["sections"]) == {"cert"} and re.fullmatch(r"\+?\s*추가", b["text"])))]
-    if len(buttons) != 1:
-        return False
-    click_button(page.locator(buttons[0]["selector"]), r"\+?(자격(증|사항|면허)?)?추가")
-    return True
+_ROW_NAMES = {
+    "highschool": r"고등학교|고교", "univ": r"대학교?|학사", "cert": r"자격(?:증|사항|면허|/면허)?(?:/국가고시/면허)?",
+    "lang": r"(?:공인)?(?:외국어|어학)(?:시험|성적)?", "award": r"수상(?:경력|내역|사항)?", "edu": r"교육(?:이수)?(?:사항|내역|이력)?",
+    "activity": r"(?:학내외|교내외|대외|학내/외)\s*활동|활동사항",
+}
+
+
+def _add_button(scan, group):
+    """그 구역의 '추가' 버튼. 하나로 정해지지 않으면 누르지 않는다."""
+    name, found = _ROW_NAMES[group], []
+    tidy = lambda t: re.sub(r"[\s*]|^[-–·•]\s*", "", t or "")
+    for b in scan["add_buttons"]:
+        text = tidy(b["text"])
+        titles = [tidy(b.get("label")), *(tidy(s) for s in b["sections"][:1])]
+        if b["frame"] == 0 and (
+                re.fullmatch(rf"\+?(?:{name})(?:학력)?(?:정보|사항)?(?:추가(?:하기)?)?\+?", text)
+                or (re.fullmatch(r"\+?추가(?:하기)?\+?", text) and any(re.fullmatch(rf"(?:{name})(?:학력|정보|사항)?", t) for t in titles))):
+            found.append(b)
+    return found[0] if len(found) == 1 else None
+
+
+def next_row(scan, mappings, master, clicks, opened=()):
+    """더 필요한 행 하나. (구역, 버튼)을 돌려주고 누르지는 않는다."""
+    for group in _ROW_NAMES:
+        mine = [m for m in mappings if (m.key or "").startswith(group + ".")]
+        if group in LIST_GROUPS:
+            shown, wanted = max((m.index + 1 for m in mine), default=0), len(master.lists.get(group, []))
+        else:
+            shown = 1 if any(m.sure for m in mine) or any(m.field.get("school_group") == group for m in mappings) else 0
+            wanted = 1 if master.value(group + ".name") else 0
+        # 사용자가 이미 적은 목록에는 행을 더하지 않는다. 어느 항목이 빠졌는지 알 수 없다.
+        if group in LIST_GROUPS and any(m.field["filled"] and m.key != "activity.type" and not clicks[group]
+                                        and (m.field["frame"], m.field["selector"]) not in opened for m in mine):
+            continue
+        if shown < wanted and clicks[group] < wanted and (button := _add_button(scan, group)):
+            return group, button
+    if clicks["major"] < 2:
+        kinds = [m for m in mappings if m.field.get("major_row") is not None and m.field["type"] == "buttons"]
+        wanted = 1 + bool(master.value("univ.double_major_type"))
+        found = [b for b in scan["add_buttons"] if b["frame"] == 0 and normalize(b.get("label", "")) == "전공"
+                 and re.fullmatch(r"\+?\s*추가하기", b["text"])]
+        if master.value("univ.major") and len(kinds) < wanted and len(found) == 1:
+            return "major", found[0]
+    return None
+
+
+def press_add(page, button):
+    box = page.locator(button["selector"])
+    if box.count() == 1 and box.evaluate("e=>e.tagName==='DIV'"):
+        # 글자가 정해진 구역 이름뿐일 때만 스캐너가 넘긴다. 누르기 직전에 한 번 더 확인한다
+        if re.sub(r"[\s+]", "", box.inner_text()) not in ("학내외활동", "수상경력", "교육이수사항") or box.locator("a,button,input").count():
+            raise Stop("행 추가 상자의 모양이 달라졌습니다")
+        box.evaluate("e=>window.__awEducation(e)")
+        return
+    click_education(page.locator(button["selector"]), re.escape(re.sub(r"\s", "", button["text"])))

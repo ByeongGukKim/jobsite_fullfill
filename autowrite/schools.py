@@ -5,6 +5,7 @@ import re
 from playwright.sync_api import Error
 
 from .guard import LOOKUPS, Guard, Stop, click_education, origin
+from .values import track_base
 
 SCHOOLS = {"highschool.name", "univ.name"}
 MAJORS = {"univ.major", "univ.double_major", "univ.minor"}
@@ -220,7 +221,9 @@ def _choose_track(scope, m):
     if not m.track:
         raise Stop("전공계열이 마스터에 없어 직접 선택해야 합니다")
     # '공학계열'을 따로 두지 않고 '이공계열'로 묶은 사이트가 있다
-    track = "이공계열" if m.track == "공학계열" and m.track not in options else m.track
+    track = m.track if m.track in options else track_base(m.track)
+    if track == "공학계열" and track not in options:
+        track = "이공계열"
     if options.count(track) != 1:
         raise Stop("마스터의 전공계열과 같은 선택지가 없습니다")
     selects.select_option(label=track, timeout=2000)

@@ -33,8 +33,17 @@ _OPTIONS: dict[str, dict[str, str]] = {
 _TRACKS = {"자연과학계열": "자연 자연계 자연계열 자연과학 자연과학계열", "공학계열": "공학 공학계 공학계열"}
 
 
+def track_base(value: str) -> str:
+    return re.sub(r"\s*\(.*\)\s*$", "", value)
+
+
 def _track(value: str, major: str, options: list[str]) -> int | None:
     """전공 계열. '자연계열ㅣ수학/물리', '자연계열(수학·물리)'처럼 나뉜 목록은 전공 이름까지 맞는 하나만 고른다."""
+    # 마스터에 '공학계열(산업)'처럼 세부까지 적었으면 같은 선택지를 먼저 찾고, 없으면 큰 계열로 고른다
+    exact = [i for i, o in enumerate(options) if normalize(o) == normalize(value)]
+    if len(exact) == 1:
+        return exact[0]
+    value = track_base(value)
     words = {normalize(value), *_TRACKS.get(value, "").split()}
     parts = [[normalize(p) for p in re.split(r"[ㅣ|>(]", o, maxsplit=1)] for o in options]
     plain = [i for i, p in enumerate(parts) if len(p) == 1 and p[0] in words]

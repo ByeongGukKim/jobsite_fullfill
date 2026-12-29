@@ -25,6 +25,10 @@ class Stage:
         self.notes = {}
         self.extra = []
         self.warnings = []
+        self.opened = set()  # 프로그램이 "추가"로 새로 연 칸의 (프레임, 선택자)
+        self.clicks = Counter()
+        self.defaults = set()  # 사이트 기본값을 마스터 값으로 바꾸는 칸
+        self.differs = set()  # 사용자가 넣었거나 저장한 값이 마스터와 다른 칸
 
     def observe(self, scan, mappings, master):
         self.current = set()
@@ -32,7 +36,10 @@ class Stage:
             key = control_id(m)
             self.current.add(key)
             self.fields[key] = m
-            if m.field["filled"] and not self.attempts[key]:
+            if m.field.get("site_default"):
+                self.defaults.add(key)
+            # 새로 연 행에 미리 들어 있는 값은 사용자가 넣은 것이 아니다
+            if m.field["filled"] and not self.attempts[key] and key[:2] not in self.opened:
                 self.preserved.add(key)
         self.extra = (missing_rows(mappings, master)
                       + ["입력칸 미식별 · " + t for t in scan["orphan_labels"]]
@@ -41,6 +48,8 @@ class Stage:
     def status(self, key, m):
         f = m.field
         if key in self.verified:
+            if key in self.defaults:
+                return "입력 확인", "사이트 기본값을 마스터 값으로 바꿈"
             return "입력 확인", ("재시도 성공 · " + self.failures[key] if self.attempts[key] > 1 else "값 유지 확인")
         if key in self.failures:
             return "직접 확인", " · ".join(filter(None, (self.failures[key], self.notes.get(key))))
@@ -48,8 +57,12 @@ class Stage:
             return "직접 확인", "화면에서 사라짐"
         if self.attempts[key]:
             return "직접 확인", "중단되어 검증하지 못함"
+        if key in self.differs and f["filled"]:
+            return "직접 확인", "기존 값이 마스터와 다름 · 덮어쓰지 않음"
         if key in self.preserved:
             return ("기존 입력", "덮어쓰기 제외") if f["filled"] else ("직접 확인", "기존 값 사라짐")
+        if f["filled"] and key[:2] in self.opened:
+            return "기존 입력", "사이트가 미리 채운 값"
         if m.status == SKIP:
             return "제외", m.note
         if f["disabled"]:
@@ -64,7 +77,10 @@ class Stage:
 
     def render(self, n):
         rows = []
+        shown = {key[:2] for key in self.current}
         for key, m in self.fields.items():
+            if key not in self.current and not self.attempts[key] and key not in self.preserved and key[:2] in shown:
+                continue  # 행이 늘어 제목이나 라벨만 바뀐 같은 칸
             f = m.field
             label = f["label"] or f["placeholder"] or "(라벨 없음)"
             result, note = self.status(key, m)

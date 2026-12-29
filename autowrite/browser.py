@@ -12,6 +12,8 @@ from urllib.parse import urlparse
 
 from playwright.sync_api import Error, Page, sync_playwright
 
+from .guard import POSTCODE
+
 SCANNER = (Path(__file__).parent / "scanner.js").read_text(encoding="utf-8")
 
 
@@ -19,6 +21,8 @@ def scan_page(page: Page) -> dict:
     merged: dict = {"fields": [], "orphan_labels": [], "add_buttons": [], "widgets": [], "blind": False}
     failed_frames = []
     for n, frame in enumerate(page.frames):
+        if POSTCODE.fullmatch(urlparse(frame.url).hostname or ""):
+            continue  # 주소 검색창의 검색어 칸은 지원서 칸이 아니다
         try:
             # 전역 Map을 바꾼 사이트에서 Playwright의 객체 직렬화가 깨질 수 있다.
             found = json.loads(frame.evaluate(f"() => JSON.stringify(({SCANNER})())"))

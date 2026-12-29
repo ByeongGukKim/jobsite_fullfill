@@ -86,12 +86,78 @@ class Store:
         return entry["answer"] if entry and entry.get("v") == ai.PROMPT_VERSION and entry["rule"] == m.key and entry["sure"] == m.sure else None
 
 
+def _add_context(m: Mapping, master: Master) -> None:
+    """이름만으로 고를 수 없는 검색·목록에 함께 쓸 마스터 정보."""
+    value = m.input_value(master) if m.key else None
+    if not value:
+        return
+    group = m.key.split(".")[0]
+    if m.key in ("highschool.name", "univ.name"):
+        m.region = master.value(group + ".region")
+    elif m.key in master.major_tracks:
+        m.track = master.major_tracks[m.key]
+    elif m.key.endswith("_track") and group == "univ":
+        m.major = master.value(m.key.removesuffix("_track")) or ""
+    elif m.key == "lang.test" and (language := master.value("lang.language", m.index)):
+        m.aliases = (value, f"{value}({language})", f"{value}_{language}")
+    elif m.key == "cert.name" and (match := re.fullmatch(r"(.+?)\s*\((.+)\)", value)):
+        short, long = match.groups()
+        m.aliases = (value, f"{long}({short})", short, long)
+
+
+def _site_choices(mappings: list[Mapping], master: Master, shown: dict, opened: set) -> None:
+    """사이트가 미리 골라 둔 값. 프로그램이 새로 연 행에서만, 마스터와 확실히 다를 때 바꿀 대상으로 삼는다."""
+    blocked = {}
+    for m in mappings:
+        place = (m.field.get("frame"), m.field.get("selector"))
+        if not (m.key and m.sure and m.parts == 1 and m.field["filled"] and place in shown
+                and m.field["type"] in ("select", "radio", "buttons")):
+            continue
+        value, options = m.input_value(master), m.field["options"]
+        index = choose_option(m.key, value, options, m.aliases, m.major) if value else None
+        if index is None or not shown[place] or normalize(options[index]) == normalize(shown[place]):
+            continue
+        if place in opened:
+            m.field["filled"], m.field["site_default"] = False, True
+        elif m.key == "activity.type":
+            blocked[m.index] = True
+    for m in mappings:
+        if m.key and m.key.startswith("activity.") and m.key != "activity.type" and m.index in blocked and not m.field["filled"]:
+            m.sure, m.status, m.note = False, ASK, "이 행의 활동 구분 기본값이 마스터와 달라 확인 필요"
+
+
+def _same_choice(m: Mapping, master: Master, shown: dict) -> bool:
+    """목록에 골라져 있는 값이 같은 순서의 마스터 항목과 같은지. 같으면 이어서 채워도 항목이 섞이지 않는다."""
+    value, text = m.input_value(master), shown.get((m.field.get("frame"), m.field.get("selector")))
+    if m.field["type"] != "select" or m.parts != 1 or not value or not text:
+        return False
+    index = choose_option(m.key, value, m.field["options"], m.aliases, m.major)
+    return index is not None and normalize(m.field["options"][index]) == normalize(text)
+
+
+def _score_beside_grade(mappings: list[Mapping], master: Master) -> None:
+    """등급 목록과 점수 칸이 함께 있는 시험. 등급으로 답하면 점수 칸은 필요 없다."""
+    grade = None
+    for m in mappings:
+        if m.key in ("lang.language", "lang.test"):
+            grade = None
+        elif m.key == "lang.grade" and not m.skip:
+            if grade and {grade.field["type"], m.field["type"]} == {"select", "text"} and "점수" in (
+                    grade if grade.field["type"] == "text" else m).field["label"]:
+                text = grade if grade.field["type"] == "text" else m
+                if not re.search(r"\d", master.value("lang.grade", 0) or "0"):
+                    text.skip, text.key = "dependent", None
+            else:
+                grade = m
+
+
 def judge(scan: dict, master: Master, store: Store, config: dict, use_ai: bool, providers: list | None = None,
-          *, suggestions: dict[str, str] | None = None, own_rows=None):
+          *, suggestions: dict[str, str] | None = None, own_rows=None, shown=None, opened=()):
     mappings = map_fields(scan["fields"], own_rows=own_rows or ())
     for m in mappings:
         if not m.skip and _not_needed(m, master):
             m.skip, m.key = "dependent", None
+    _score_beside_grade(mappings, master)
     active = [m for m in mappings if not m.skip]
     sigs = {id(m): signature(m.field) for m in active}
 
@@ -120,6 +186,8 @@ def judge(scan: dict, master: Master, store: Store, config: dict, use_ai: bool, 
             m.status, m.note = (READY, "규칙 (AI 미검증)") if m.sure else (ASK, "규칙이 확신하지 못함")
         elif answer == ai.UNKNOWN:
             m.status, m.note = ASK, "AI도 맞는 항목을 찾지 못함"
+        elif len(m.field["options"]) > 1 and len(set(m.field["options"])) == 1:
+            m.key, m.sure, m.status, m.note = None, False, ASK, "선택지 이름이 모두 같아 어느 행인지 직접 골라야 함"
         elif m.key is None:
             m.key, m.status, m.note = answer, READY, "AI가 찾음"
         elif answer == m.key:
@@ -138,16 +206,22 @@ def judge(scan: dict, master: Master, store: Store, config: dict, use_ai: bool, 
             m.key, m.status, m.note = None, ASK, "개인 활동 구역인지 확인 필요"
     school_date_parts(mappings)
     assign_indexes(mappings)
+    for m in mappings:
+        _add_context(m, master)
+    _site_choices(mappings, master, shown or {}, opened)
 
     # 직접 입력한 순서가 마스터와 다를 수 있다. 일부만 채워진 목록을 이어서 채우면 서로 다른 항목이 섞인다.
     # 자동 진행에서 방금 채운 같은 행은 재스캔해도 기존 사용자 입력으로 간주하지 않는다.
-    started = {m.key.split(".")[0] for m in mappings if m.key and m.field.get("filled")
+    # 활동 구분은 사이트가 미리 골라 두는 칸이고, 새로 연 행의 값도 사용자가 넣은 것이 아니다.
+    started = {m.key.split(".")[0] for m in mappings if m.key and m.field.get("filled") and m.key != "activity.type"
+               and (m.field.get("frame"), m.field.get("selector")) not in opened
+               and not _same_choice(m, master, shown or {})
                and (m.field.get("frame"), m.field.get("selector"), m.key, m.index)
                not in (own_rows or ())} & set(LIST_GROUPS)
     seen: set[tuple] = set()
     for m in mappings:
         # 일부 사이트는 병역을 '비대상'으로 미리 골라 둔다. 군필자가 그대로 두면 잘못 제출된다.
-        if (m.key == "military.status" and m.field["type"] in ("buttons", "radio") and m.status == READY
+        if (m.key in ("military.status", "military.subject") and m.field["type"] in ("buttons", "radio") and m.status == READY
                 and master.value("military.status") == "군필" and normalize(m.field.get("selected", "")) == "비대상"):
             m.field["filled"], m.field["site_default"] = False, True
         # 첫 선택지가 '해당 없음'인 목록은 이미 맞는 값이 골라진 상태라 다시 고르지 않는다
@@ -158,7 +232,8 @@ def judge(scan: dict, master: Master, store: Store, config: dict, use_ai: bool, 
         if m.field.get("filled") and m.status in (READY, ASK):
             m.status = KEEP
         if m.status == READY and (m.field.get("disabled") or m.field.get("readonly")):
-            m.status, m.note = ASK, "직접 입력할 수 없는 칸"
+            m.status, m.note = ASK, ("소재지 검색창이 시·군·구까지 요구하는데 마스터에 없음"
+                                     if m.key and m.key.endswith(".region") and m.field.get("lookup") else "직접 입력할 수 없는 칸")
         if m.status == READY and m.key == "person.address" and m.parts > 1:
             m.status, m.note = ASK, "기본주소와 상세주소 구분 필요"
         if m.key and m.status in (READY, KEEP):

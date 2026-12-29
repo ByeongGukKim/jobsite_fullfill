@@ -79,6 +79,8 @@ def _manual_route(route):
 
 _MANUAL = r"""() => {
   if (window.__awFinalGuard) return;
+  // 우편번호 검색창의 '검색'도 폼 전송이라 막으면 주소를 찾을 수 없다. 지원서를 제출할 수 있는 화면이 아니다.
+  if (/^postcode\.map\.(kakao|daum)\.(com|net)$/.test(location.hostname)) return;
   window.__awFinalGuard = true;
   const final = /__FINAL__|^finish$|^complete$/i;
   const draft = /^(?:임시)?저장(?:하기)?$|^(?:save|savedraft|saveasdraft|draftsave|tempsave)$/i;
@@ -88,6 +90,15 @@ _MANUAL = r"""() => {
   const unsafe = el => !!el && [...labels(el), el.id, el.name, el.getAttribute('data-action'),
     el.getAttribute('formaction'), el.getAttribute('href'), el.getAttribute('onclick')]
     .some(t => final.test(clean(t)));
+  // 공고 화면의 '지원하기'는 작성 화면으로 들어가는 버튼이다. 입력칸이나 제출·검토 문구가 있는 화면에서는 계속 막는다.
+  const entry = el => {
+    if (el.form || el.closest('form') || !labels(el).some(t => t === '지원하기')) return false;
+    if ([...labels(el).filter(t => t !== '지원하기'), el.id, el.name, el.getAttribute('data-action'), el.getAttribute('href'),
+         el.getAttribute('onclick')].some(t => final.test(clean(t)))) return false;
+    const shown = [...document.querySelectorAll('input,select,textarea')].filter(e => e.getClientRects().length && e.type !== 'hidden');
+    const text = document.body.innerText;
+    return shown.length <= 2 && /채용\s?공고|모집/.test(text) && !/최종\s?(?:검토|확인|제출|점검)|제출\s?검토|지원서\s?(?:확인|검토|제출|미리)/.test(text);
+  };
   const save = el => !!el && !unsafe(el) && labels(el).some(t => draft.test(t));
   const stop = e => { e.preventDefault(); e.stopImmediatePropagation(); };
   const proto = HTMLFormElement.prototype;
@@ -95,17 +106,17 @@ _MANUAL = r"""() => {
   let saving = null;
   const login = (form, btn) => !!form.querySelector('input[type=password]') && (!btn || labels(btn).some(t => /^(로그인(하기)?|login|signin)$/i.test(t)));
   // 비밀번호를 만드는 접수 화면의 '지원하기'는 최종 제출이 아니라 본문으로 들어가는 버튼이다
-  const entry = btn => !!btn && labels(btn).some(t => /^(지원하기|지원서작성(하기)?)$/.test(t))
+  const gate = btn => !!btn && labels(btn).some(t => /^(지원하기|지원서작성(하기)?)$/.test(t))
     && [...document.querySelectorAll('input[type=password]')].some(e => e.offsetWidth > 0 && e.offsetHeight > 0);
   const permitted = (form, btn) => {
-    if (entry(btn)) return true;
+    if (gate(btn)) return true;
     const action = btn?.getAttribute('formaction') || form.getAttribute('action') || '';
     if (final.test(clean(action)) || unsafe(btn)) return false;
     return save(btn) || login(form, btn) || (!btn && (saving === form || /draft|tempsave|임시저장|\/save\b/i.test(action)));
   };
   window.addEventListener('click', e => {
     const b = e.target.closest('button,a,input[type=submit],input[type=button],input[type=image],[role=button],[data-action]');
-    if (!b || entry(b)) return;
+    if (!b || entry(b) || gate(b)) return;
     if (unsafe(b) || (b.form && ['submit','image'].includes(b.type) && !permitted(b.form,b))) {
       stop(e);
     } else if (save(b)) {
@@ -140,7 +151,7 @@ _INSTALL = r"""() => {
   const click = e => {
     const b = e.target.closest('button,a,input,[role=button],[role=option],[role=radio]');
     if (!b) return;
-    if ((b.closest('a[href]') && b !== educationLink) || b.matches('button:not([type=button]),input:is([type=submit],[type=image],[type=reset])')
+    if (((b.closest('a[href]') || b.matches('button:not([type=button])')) && b !== educationLink) || b.matches('input:is([type=submit],[type=image],[type=reset])')
         || b.hasAttribute('formaction') || /제출|저장|접수|동의|최종|submit|confirm|save|finalize/i.test(
           [b.innerText, b.title, b.getAttribute('aria-label'), b.getAttribute('onclick')].join(' ').replace(/\s/g,''))) {
       block(e);
@@ -169,11 +180,17 @@ _INSTALL = r"""() => {
 
 # 학교·전공 이름을 조회하는 동안에만, 조회임이 주소에 드러나는 같은 사이트의 요청을 통과시킨다.
 LOOKUPS = WeakSet()
-_LOOKUP_PATH = re.compile(r"/(?:select|search|find|get|list)[a-z]*(?:schl?|school|univ|mjr|major|dept)[a-z]*(?:\.\w+)?$"
-                          r"|/(?:school|univ|college|major|license|foreignexam)[a-z]*list$", re.I)
+_LOOKUP_PATH = re.compile(r"/(?:select|search|find|get|list)[a-z]*(?:schl?|school|univ|mjr|major|dept)[a-z]*(?:\.\w+)?$", re.I)
 _LOOKUP_API = re.compile(r"/search-filter/(?:high-school|college|college-major|license|foreign-exam)$", re.I)
 # 로그인 유지 요청을 막으면 사이트가 스스로 로그아웃해 저장하지 않은 입력이 사라진다.
 _KEEPALIVE_PATH = re.compile(r"/(?:keep[-_]?(?:login|alive|session)|(?:extend|refresh)[-_]?(?:login|session|token)|[\w-]*auth/[\w/-]*token)$", re.I)
+# 같은 회사 서버의 코드표 조회. 단계가 바뀌거나 선택지가 열릴 때마다 필요하다.
+_CODES_PATH = re.compile(r"/(?:get|select)\w*code(?:s|_?list)$", re.I)
+_LIST_PATH = re.compile(r"/(?:(?:high)?school|univ|major|licen[sc]e|cert|(?:foreign)?exam)[a-z]*list$|/\w+P\d+/list$|/popup/address$", re.I)
+# 카카오 우편번호 서비스. 지원서와 다른 사이트지만 주소를 찾는 동안의 조회만 통과시킨다.
+POSTCODE = re.compile(r"postcode\.map\.(?:kakao|daum)\.(?:com|net)")
+# 행정안전부 도로명주소 조회. 검색어로 주소만 보낸다.
+_JUSO = "business.juso.go.kr"
 _AUTOSAVE_PATH = re.compile(r"/auto[-_]?save[\w.-]*$", re.I)
 
 
@@ -227,7 +244,16 @@ class Guard:
         if background and _school_query(req) and not _WRITE.search(url) and not _final_request(req):
             route.fallback()
             return
+        looking = self.page.context in LOOKUPS
+        host = urlsplit(req.url).hostname or ""
+        if looking and req.method == "GET" and (POSTCODE.fullmatch(host) or (host == _JUSO and path.startswith("/addrlink/"))):
+            route.fallback()
+            return
         api = req.resource_type in ("xhr", "fetch") and _family(req.url, self.site)
+        if ((background or api) and req.method == "POST" and not _WRITE.search(url) and not _final_request(req)
+                and (_CODES_PATH.search(path) or (looking and _LIST_PATH.search(path)))):
+            route.fallback()
+            return
         if api and not _WRITE.search(url) and not _final_request(req) and (
                 req.method in ("GET", "HEAD", "OPTIONS")
                 or (req.method == "POST" and (_KEEPALIVE_PATH.search(path)

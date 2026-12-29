@@ -118,6 +118,8 @@ def _entry(group: str, title: str, raw_body: str) -> dict[str, str | None]:
             item["award.date"] = found.group(1)
         return item
     item[f"{group}.name"] = title
+    if group == "activity":
+        item["activity.type"] = "학내외활동"
     if period := re.search(r"(\d{4}\.\d{2}\.\d{2})\s*~\s*(\d{4}\.\d{2}\.\d{2})", body):
         item[f"{group}.start"], item[f"{group}.end"] = period.groups()
     if group == "edu":
@@ -163,11 +165,24 @@ def parse(text: str) -> Master:
             group = _ENTRY_SECTIONS[title]
             master.lists[group] = [_entry(group, t, b) for t, b in _split(body, 4)]
 
-    _derive(master.scalars)
+    _derive(master.scalars, master.major_tracks)
     return master
 
 
-def _derive(values: dict[str, str | None]) -> None:
+_SIDO = re.compile(r"(서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충청|충북|충남|전라|전북|전남|경상|경북|경남|제주)")
+
+
+def _derive(values: dict[str, str | None], tracks: dict[str, str | None] | None = None) -> None:
+    """마스터에 적힌 값에서 바로 정해지는 항목. 새로운 사실을 추측하지 않는다."""
+    if _SIDO.match(values.get("person.address") or ""):
+        values["person.residence"] = "대한민국"
+    if values.get("military.status") == "군필":
+        values["military.subject"] = "대상"
+    if values.get("univ.graduate_status") == "졸업":
+        values["person.education_level"] = values.get("univ.degree")
+    for key, kind in (("univ.major", "주전공"), ("univ.double_major", "복수전공")):
+        if values.get(key) and values[key] != "없음":
+            values[key + "_type"], values[key + "_track"] = kind, (tracks or {}).get(key)
     if (name := values.get("person.name_en")) and " " in name:
         values["person.name_en_last"], values["person.name_en_first"] = name.split(" ", 1)
     for key in ("univ.gpa", "univ.major_gpa", "univ.double_major_gpa"):

@@ -25,6 +25,9 @@ def _kind(f):
         return "highschool"
     if f.get("edu_kind"):
         return f["edu_kind"]
+    for title in f["sections"]:
+        if found := {"학사": "univ", "전문학사": "junior", "석사": "grad", "박사": "grad"}.get(title.strip()):
+            return found
     for title in [f["label"], f["placeholder"], *f["sections"]]:
         if re.search("고교|고등학교", title):
             return "highschool"
@@ -67,16 +70,26 @@ def prepare_education(fields):
     for f in fields:
         f.pop("school_group", None)
         f.pop("school_date", None)
+        f.pop("school_key", None)
+        # 재학기간 한 줄에 입학구분·졸업여부 목록이 섞여 있는 사이트
+        if "재학기간" in f["label"].replace(" ", "") and f["type"] == "select" and not _unit(f):
+            options = " ".join(f["options"])
+            key = "transfer" if "편입" in options else "graduate_status" if "졸업" in options else None
+            if key:
+                f["school_key"], f["part"], f["parts"] = key, 0, 1
     for _, seq in groupby(fields, _section):
         block = list(seq)
         kinds = [_kind(f) for f in block]
         # 별도 대학교 구역이 있으면 앞의 대학(전문대) 구역에 같은 이력을 넣지 않는다.
         generic = "junior" if "univ" in kinds else "univ"
         kinds = [generic if k == "college" else k for k in kinds]
+        for f, kind in zip(block, kinds):
+            if kind:
+                f["school_group"] = kind
+        dated = [i for i, f in enumerate(block) if not f.get("school_key")]
+        whole, block, kinds = block, [block[i] for i in dated], [kinds[i] for i in dated]
         units = [_unit(f) for f in block]
         for i, f in enumerate(block):
-            if kinds[i]:
-                f["school_group"] = kinds[i]
             if units[i:i+4] != ["Y", "M", "Y", "M"]:
                 continue
             dates = block[i:i+4]
@@ -94,7 +107,7 @@ def prepare_education(fields):
                 d["part"], d["parts"] = j % 2, 2
         # 현대백화점그룹과 같이 한 '학력' 표 안에서 구역명이 일부 칸에만 있는 경우
         current = ""
-        for f in block:
+        for f in whole:
             if not any("학력" in s for s in f["sections"]):
                 continue
             if f.get("school_group"):

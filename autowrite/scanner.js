@@ -113,6 +113,13 @@
     return !EMPTY_CHOICE.test(tidy(copy.textContent)) || !EMPTY_CHOICE.test(tidy(value));
   };
   // 날짜 값 자체는 내보내지 않고 구분 기호가 든 형식만 남긴다
+  // recruiter.co.kr은 칸마다 날짜 단위를 적어 둔다. 종료일(END)은 짝인 시작일의 단위를 따른다
+  const dateUnit = (el) => {
+    const [pair, unit] = (el.getAttribute('data-dates') || '').split(/[: ]/);
+    const own = unit === 'END' ? [...document.querySelectorAll('[data-dates]')].map((e) => e.getAttribute('data-dates').split(/[: ]/))
+      .find(([name, u]) => name === pair && /^YMD?$/.test(u))?.[1] : unit;
+    return { YM: 'YYYY.MM', YMD: 'YYYY.MM.DD' }[own] || '';
+  };
   const dateFormat = (el) => {
     const m = /^\d{4}([.\-/])\d{2}(\1\d{2})?$/.exec(el.value || '');
     return m ? `YYYY${m[1]}MM${m[2] ? m[1] + 'DD' : ''}` : '';
@@ -220,6 +227,7 @@
     readonly: type !== 'combobox' && (!!el.readOnly || el.getAttribute('aria-readonly') === 'true'),
     searchable: type === 'combobox' && !!(el.tagName === 'INPUT' ? !el.readOnly : innerInput(el) && !innerInput(el).readOnly),
     value_format: dateFormat(el),
+    date_unit: dateUnit(el),
     // 글자를 친 뒤 뜨는 목록에서 골라야 등록되는 칸
     pick: type === 'text' && !el.readOnly && (/검색\s?(?:해\s?주세요|하세요)/.test(el.getAttribute('placeholder') || '')
       || el.classList.contains('ui-autocomplete-input')),

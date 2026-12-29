@@ -257,6 +257,11 @@ def _score(field: dict) -> list[tuple[float, str]]:
             return [(1.0, "military.subject")]
         if {"군필", "미필"} <= choices:
             return [(1.0, "military.status")]
+        # 군별과 계급을 '구분'이라는 이름 하나로 나란히 묻는 사이트가 있다. 선택지로 구별한다
+        for words, key in (({"육군", "해군", "공군"}, "military.branch"), ({"일병", "상병", "병장"}, "military.rank")):
+            if words <= choices:
+                field["part"], field["parts"] = 0, 1
+                return [(1.0, key)]
     hints = _hint(field["placeholder"])
     named = [k.key for k in KEYS if (not groups or k.group in groups) and any(h in k.synonyms for h in hints)]
     labels = [v for v in variants(field["label"]) if v]
@@ -344,6 +349,8 @@ def _score(field: dict) -> list[tuple[float, str]]:
 
     if label.endswith("기간") and field["parts"] % 2 == 0:
         candidates = (groups or groups_of([label])) & PERIODS.keys()
+        if not candidates and "복무" in label:
+            candidates = {"military"}  # 병역을 인적사항 안에 두는 사이트
         half = 0 if field["part"] < field["parts"] // 2 else 1
         return [(1.0, PERIODS[g][half]) for g in sorted(candidates)]
 

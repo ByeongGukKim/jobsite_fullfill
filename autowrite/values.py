@@ -76,6 +76,8 @@ def _number(text: str) -> float | None:
 
 def date_formats(field: dict, page_formats: list[str]) -> list[str]:
     """시도할 날짜 형식. 안내 문구, 같은 화면의 기존 날짜, 글자 수 제한 순으로 판단한다."""
+    if field.get("date_unit"):
+        return [field["date_unit"]]
     hint = re.sub(r"\s", "", field["placeholder"].upper())
     if match := re.search(r"YYYY([.\-/]?)MM(?:\1DD)?", hint):
         return [match.group(0)]

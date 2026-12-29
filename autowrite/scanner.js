@@ -278,7 +278,8 @@
       const wrap = el.closest('label'); // 제목 라벨도 첫 선택지를 가리키는 폼이 있어 감싼 글자를 먼저 쓴다
       const option = (wrap && textOf(wrap)) || ownLabel(el)?.text || textOf(el) || (role(el) ? tidy(el.textContent) : '') || textOf(el.nextSibling) || besideRadio(el);
       const checked = !!el.checked || el.getAttribute('aria-checked') === 'true';
-      const group = radios[key] ??= { first: el, options: [], selectors: [], checked: false, selected: '' };
+      const group = radios[key] ??= { first: el, els: [], options: [], selectors: [], checked: false, selected: '' };
+      group.els.push(el);
       group.options.push(option);
       group.selectors.push(selectorOf(el));
       group.checked = group.checked || checked;
@@ -299,7 +300,15 @@
   }
   const resolved = fields.map((f) => {
     if (!f.radioKey) return f;
-    const { first, options, selectors, checked, selected } = radios[f.radioKey];
+    const { first, els, options, selectors, checked, selected } = radios[f.radioKey];
+    // 학교 줄마다 '최종졸업(예정)'이 하나씩 있는 폼. 이름이 모두 같아 어느 학교의 선택지인지를 이름으로 쓴다
+    if (options.length > 1 && options.every((o) => o === options[0] && /^최종\s?(?:학력|졸업|학교)/.test(o))) {
+      const schools = els.map((e) => (sectionsOf(e, '')[0] || '').replace(/\s*\*.*$/, ''));
+      if (schools.every((x, i) => x && schools.indexOf(x) === i)) {
+        return { ...base(first, 'radio', null), label: '최종학력', options: schools, option_selectors: selectors,
+          selected: schools[els.findIndex((e) => e.checked)] || '', filled: checked };
+      }
+    }
     const box = first.closest('[role="radiogroup"],fieldset');
     const legend = box && [...box.children].find((c) => c.tagName === 'LEGEND');
     const title = [...(first.labels || [])].find((l) => !l.contains(first) && usable(textOf(l)) && !options.includes(textOf(l)));
@@ -370,6 +379,7 @@
   // 버튼 태그 없이 '+ 수상경력'만 적힌 클릭 상자
   const addBoxes = [...document.querySelectorAll('div')].filter((d) => visible(d) && getComputedStyle(d).cursor === 'pointer'
     && getComputedStyle(d.parentElement).cursor !== 'pointer' && d.querySelector('svg,i,img') && !d.querySelector('a,button') && !hasField(d)
+    && !d.closest('nav,[data-testid*="nav" i]')  // 화면 옆 목차
     && /^\+?(학내외활동|수상경력|교육이수사항)$/.test(tidy(d.textContent).replace(/\s/g, '')));
   const addButtons = [...document.querySelectorAll('button,input[type=button],a[role="button"],a[href="#"],a[href^="javascript"]')]
     .filter((b) => visible(b) && (/추가/.test(buttonText(b)) || addsSchool(b) || addsRow(b))).concat(addBoxes).map((b) => ({

@@ -11,7 +11,7 @@ from . import ai
 from .catalog import BY_KEY, LIST_GROUPS, activity_context, groups_of
 from .mapper import Mapping, assign_indexes, map_fields, normalize, signature, school_date_parts, confirms_email
 from .master import Master
-from .values import choose_option
+from .values import choose_option, same
 
 READY, ASK, NO_DATA, KEEP, SKIP = "입력 가능", "확인 필요", "데이터 없음", "이미 입력됨", "대상 아님"
 _SKIP_NOTES = {"essay": "자기소개서", "consent": "동의 항목은 직접 확인", "file": "첨부파일", "section": "마스터에 없는 종류", "dependent": "해당하지 않아 불필요"}
@@ -105,10 +105,20 @@ def _add_context(m: Mapping, master: Master) -> None:
         m.aliases = (value, f"{long}({short})", short, long)
 
 
+def _untouched(mappings: list[Mapping], n: int) -> bool:
+    """활동 구분만 골라져 있고 그 행의 나머지 칸이 모두 빈 행. 처음부터 열려 있던 빈 행이다."""
+    row = []
+    for m in mappings[n + 1:]:
+        if m.key == "activity.type" or m.field["sections"] != mappings[n].field["sections"]:
+            break
+        row.append(m)
+    return bool(row) and not any(m.field["filled"] for m in row)
+
+
 def _site_choices(mappings: list[Mapping], master: Master, shown: dict, opened: set) -> None:
     """사이트가 미리 골라 둔 값. 프로그램이 새로 연 행에서만, 마스터와 확실히 다를 때 바꿀 대상으로 삼는다."""
     blocked = {}
-    for m in mappings:
+    for n, m in enumerate(mappings):
         place = (m.field.get("frame"), m.field.get("selector"))
         if not (m.key and m.sure and m.parts == 1 and m.field["filled"] and place in shown
                 and m.field["type"] in ("select", "radio", "buttons")):
@@ -117,7 +127,7 @@ def _site_choices(mappings: list[Mapping], master: Master, shown: dict, opened: 
         index = choose_option(m.key, value, options, m.aliases, m.major) if value else None
         if index is None or not shown[place] or normalize(options[index]) == normalize(shown[place]):
             continue
-        if place in opened:
+        if place in opened or (m.key == "activity.type" and _untouched(mappings, n)):
             m.field["filled"], m.field["site_default"] = False, True
         elif m.key == "activity.type":
             blocked[m.index] = True
@@ -133,6 +143,22 @@ def _same_choice(m: Mapping, master: Master, shown: dict) -> bool:
         return False
     index = choose_option(m.key, value, m.field["options"], m.aliases, m.major)
     return index is not None and normalize(m.field["options"][index]) == normalize(text)
+
+
+def _same_rows(mappings: list[Mapping], master: Master, shown: dict) -> set[str]:
+    """이미 적힌 행이 모두 마스터의 같은 순서 항목과 일치하는 목록. 빈칸을 이어서 채워도 항목이 섞이지 않는다."""
+    rows: dict[tuple, list] = {}
+    for m in mappings:
+        group = (m.key or "").split(".")[0]
+        if group in LIST_GROUPS and m.field.get("filled") and m.parts == 1 and m.field["type"] in (
+                "text", "textarea", "date", "month", "number"):
+            rows.setdefault((group, m.index), []).append((m.key, shown.get((m.field.get("frame"), m.field.get("selector")))))
+    good, bad = set(), set()
+    for (group, index), cells in rows.items():
+        fits = [i for i in range(len(master.lists[group]))
+                if all(text and (value := master.value(key, i)) and same(key, value, text) for key, text in cells)]
+        (good if fits == [index] else bad).add(group)
+    return good - bad
 
 
 def _score_beside_grade(mappings: list[Mapping], master: Master) -> None:
@@ -218,6 +244,7 @@ def judge(scan: dict, master: Master, store: Store, config: dict, use_ai: bool, 
                and not _same_choice(m, master, shown or {})
                and (m.field.get("frame"), m.field.get("selector"), m.key, m.index)
                not in (own_rows or ())} & set(LIST_GROUPS)
+    started -= _same_rows(mappings, master, shown or {})
     seen: set[tuple] = set()
     for m in mappings:
         # 일부 사이트는 병역을 '비대상'으로 미리 골라 둔다. 군필자가 그대로 두면 잘못 제출된다.

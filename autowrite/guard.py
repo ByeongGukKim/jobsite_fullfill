@@ -26,6 +26,13 @@ _WRITE = re.compile(r"submit|finali[sz]e|complete|confirm|register|delete|save|�
 _PROTECTED = WeakSet()
 _FINAL = r"제출|최종접수|지원완료|접수완료|지원서접수|지원하기|submit|finali[sz]e|finalsubmit|completeapplication|applynow|finishapplication"
 _FINAL_PATH = re.compile(_FINAL + r"|(?:^|[/_.-])(?:final|complete|finish)(?:[/_.-]|$)", re.I)
+# recruiter.co.kr은 1~4단계가 임시저장이고 5단계 저장이 최종 제출이다
+_FINAL_STEP = re.compile(r"/resume/(?:save)?step5(?:\.json)?$", re.I)
+_STEP_SAVE = re.compile(r"/applicant/v\d+/resume/step[1-4]$")
+# 포스코의 최종 제출은 /H22A6000/submit으로 따로 나간다. 기본정보 저장에만 임시저장(T)·제출(S) 표시가 붙는다
+_POSCO_SAVE = re.compile(r"/h22a01-recruit/H22A600[0-5]/save$")
+_POSCO_DRAFT = re.compile(rb'name="A_FLAG"\r\n\r\nT\r\n')
+_MOVE_ASK = "현재페이지를 저장 후 이동하시겠습니까?"
 _FINAL_FLAG = re.compile(r"(?:is)?(?:final(?:submit)?|submit|complete|applycomplete)(?:yn|flag)?", re.I)
 _FINAL_VALUE = re.compile(_FINAL + r"|^(?:final|complete|finish)$", re.I)
 
@@ -42,6 +49,8 @@ def _final_params(data):
             continue
         name = re.sub(r"[-_.\s]", "", key).lower()
         val = re.sub(r"\s", "", str(value)).lower()
+        if name == "aflag" and val == "s":
+            return True
         if _FINAL_FLAG.fullmatch(name) and val in ("y", "yes", "true", "1", "on"):
             return True
         if name.endswith(("action", "mode", "status", "type", "operation", "cmd", "command", "submit")) and _FINAL_VALUE.search(val):
@@ -55,6 +64,8 @@ def _final_request(req):
         return True
     if req.method in ("GET", "HEAD", "OPTIONS"):
         return False
+    if _FINAL_STEP.search(url.path):
+        return True
     content = req.headers.get("content-type", "").lower()
     if "multipart/form-data" in content:
         body = req.post_data_buffer or b""
@@ -70,7 +81,9 @@ def _final_request(req):
 
 
 def _manual_route(route):
-    if _final_request(route.request):
+    if re.search(r"\.sentry\.io$", urlsplit(route.request.url).hostname or ""):
+        route.abort()  # 사이트의 오류 기록 전송. 입력한 내용이 섞일 수 있어 보내지 않는다
+    elif _final_request(route.request):
         print("최종 제출로 판단한 요청을 차단했습니다.")
         route.abort()
     else:
@@ -108,10 +121,14 @@ _MANUAL = r"""() => {
   // 비밀번호를 만드는 접수 화면의 '지원하기'는 최종 제출이 아니라 본문으로 들어가는 버튼이다
   const gate = btn => !!btn && labels(btn).some(t => /^(지원하기|지원서작성(하기)?)$/.test(t))
     && [...document.querySelectorAll('input[type=password]')].some(e => e.offsetWidth > 0 && e.offsetHeight > 0);
+  // '다음'이나 번호가 붙은 단계 탭을 전송 버튼으로 만든 사이트가 있다. 막으면 화면을 넘길 수 없다.
+  const step = btn => !!btn && (labels(btn).some(t => /^(?:다음|이전)(?:단계|페이지|으로)?$/.test(t))
+    || (/^[1-4]$/.test(btn.getAttribute('data-step') || '') && !!btn.closest('nav')));
   const permitted = (form, btn) => {
     if (gate(btn)) return true;
     const action = btn?.getAttribute('formaction') || form.getAttribute('action') || '';
     if (final.test(clean(action)) || unsafe(btn)) return false;
+    if (step(btn)) return true;
     return save(btn) || login(form, btn) || (!btn && (saving === form || /draft|tempsave|임시저장|\/save\b/i.test(action)));
   };
   window.addEventListener('click', e => {
@@ -220,6 +237,7 @@ class Guard:
         self.page = page
         self.site = origin(page.url)
         self.reason = ""
+        self.moving = False  # 단계를 옮기는 동안에만 그 단계의 임시저장을 통과시킨다
         self.others = [p for p in page.context.pages if p != page]
 
     def _from_other_tab(self, req):
@@ -260,6 +278,13 @@ class Guard:
                     or (self.page.context in LOOKUPS and _LOOKUP_API.search(path))))):
             route.fallback()
             return
+        if api and self.moving and req.method == "PUT" and _STEP_SAVE.search(path) and not _final_request(req):
+            route.fallback()
+            return
+        if (background and self.moving and req.method == "POST" and _POSCO_SAVE.search(path) and not _final_request(req)
+                and ("H22A6000" not in path or len(_POSCO_DRAFT.findall(req.post_data_buffer or b"")) == 1)):
+            route.fallback()
+            return
         if background and _AUTOSAVE_PATH.search(path):
             route.abort()  # 사이트가 주기적으로 보내는 자동저장. 사용자의 조작이 아니므로 막기만 하고 계속한다
             return
@@ -274,6 +299,13 @@ class Guard:
             route.fallback()
 
     def _dialog(self, dialog):
+        if self.moving and dialog.type == "confirm" and dialog.message.strip() == _MOVE_ASK:
+            dialog.accept()
+            return
+        if self.moving and dialog.type == "alert":  # 필수 칸이 비어 넘어갈 수 없다는 안내
+            self.reason = "다음 단계로 넘어가지 못했습니다 · 사이트 안내: " + dialog.message.strip()[:80]
+            dialog.dismiss()
+            return
         self.reason = "사이트 확인창이 나타나 취소했습니다"
         dialog.dismiss()
 

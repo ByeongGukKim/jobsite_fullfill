@@ -41,6 +41,51 @@ _ENTRY = ("접수·인증 화면이라 입력하지 않았습니다. 인증, 동
           "학력·병역 칸이 있는 지원서 본문이 나오면 다시 시작하세요.")
 
 
+class Leftover(Stop):
+    """이 화면에 사용자가 직접 볼 칸이 남았다. 단계 탭이 있는 사이트에서는 기록해 두고 넘어갈 수 있다."""
+
+
+def _next_tab(page):
+    """recruiter.co.kr과 포스코 지원서의 다음 단계 탭. 최종 점검 탭은 돌려주지 않는다."""
+    if posco := re.search(r"/h22a01-front/H22A600([0-4])\.html\?", page.url):
+        tab = page.locator(f'a[onclick^="goTab("][href="H22A600{int(posco.group(1)) + 1}.html"]:visible')
+        return tab if tab.count() == 1 else None
+    now = re.search(r"/applicant/resume-form/\d+\?(?:.*&)?step=(\d+)", page.url)
+    if not now:
+        return None
+    tabs = page.locator('nav button[data-testid="resume-form-stepper-item"]')
+    n = int(now.group(1))  # step=1이 첫 탭이라 다음 탭의 순번과 같다
+    if n >= tabs.count():
+        return None
+    tab = tabs.nth(n)
+    if not re.fullmatch(r"\d+", tab.get_attribute("data-step-sn") or "") or re.search(r"최종|제출", tab.inner_text()):
+        return None
+    return tab
+
+
+def _move(page, guard, tab):
+    """탭을 눌러 지금 단계를 임시저장하고 다음 단계로 간다."""
+    before = page.url
+    guard.check()
+    guard.moving = True
+    try:
+        tab.evaluate("el => window.__awEducation(el)")
+        for _ in range(40):
+            page.wait_for_timeout(250)
+            guard.check()
+            if page.url != before:
+                try:
+                    page.wait_for_load_state("networkidle", timeout=6000)
+                except Error:
+                    pass
+                page.wait_for_timeout(1200)  # 새 단계의 저장 내용이 그려질 때까지
+                guard.check()
+                return
+        raise Stop("다음 단계로 넘어가지 못했습니다. 화면의 안내를 확인하세요")
+    finally:
+        guard.moving = False
+
+
 def _entry_screen(page):
     """본문에 앞서 지원자를 등록하는 화면인지. 여기서는 아무것도 입력하거나 막지 않는다."""
     if any(frame.locator(_AUTH).count() for frame in page.frames):
@@ -401,12 +446,12 @@ def _stage(page, guard, master, store, config, provider, stage):
     if stage.preserved - {control_id(m) for m in mappings if m.field["filled"]}:
         raise Stop("기존 입력란이 사라졌거나 비어 있습니다")
     if unresolved := stage.failures.keys() - stage.verified:
-        raise Stop("입력 결과를 직접 확인하세요 · " + stage.failures[next(iter(unresolved))])
+        raise Leftover("입력 결과를 직접 확인하세요 · " + stage.failures[next(iter(unresolved))])
     if any(m.field["required"] and not m.field["filled"] and not m.field["disabled"]
            and control_id(m) not in stage.verified for m in mappings):
-        raise Stop("필수 입력란 또는 동의 항목을 직접 확인하세요")
+        raise Leftover("필수 입력란 또는 동의 항목을 직접 확인하세요")
     if page.locator(':invalid:is(input,select,textarea):visible, [aria-invalid=true]:visible').count():
-        raise Stop("화면에 유효성 오류가 있습니다")
+        raise Leftover("화면에 유효성 오류가 있습니다")
     return scan
 
 
@@ -434,14 +479,27 @@ def run_auto(page: Page, master, folder: Path, config, *, provider=None, max_ste
 
 
 def _advance(page, master, store, guard, config, provider, max_steps, stages):
-    visited = set()
+    visited, left = set(), []
     if max_steps <= 0:
         raise ValueError('max_steps must be positive')
     try:
         for n in range(1, max_steps+1):
             print(f"\n{n}단계 확인 중")
             stages.append(Stage())
-            scan = _stage(page, guard, master, store, config, provider, stages[-1])
+            tab = _next_tab(page)
+            try:
+                scan = _stage(page, guard, master, store, config, provider, stages[-1])
+            except Leftover as e:
+                if tab is None and not left:
+                    raise
+                left.append(f"{n}단계: {e}")
+            if tab is not None and n < max_steps:
+                _move(page, guard, tab)
+                continue
+            if left:
+                return "마지막 작성 단계까지 채웠습니다. 직접 확인할 단계 · " + " / ".join(left)
+            if page.locator('[data-testid="resume-form-stepper-item"]').count():
+                return "마지막 작성 단계까지 채웠습니다. 최종 점검과 제출은 직접 하세요."  # '다음'을 누르면 최종 점검으로 간다
             button = _controls(page)
             if button is None:
                 return "제출 단계이거나 안전한 다음 버튼이 없습니다. 여기서 멈춥니다."

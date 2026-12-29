@@ -86,6 +86,20 @@ def _move(page, guard, tab):
         guard.moving = False
 
 
+_CONSENT = ("약관·개인정보 동의 화면이라 아무것도 누르지 않았습니다. 내용을 읽고 직접 동의한 뒤 "
+            "지원서 본문이 나오면 다시 시작하세요.")
+
+
+def _consent_screen(page):
+    """적을 칸 없이 동의 여부만 묻는 화면인지."""
+    return page.evaluate(r"""() => {
+      const shown = [...document.querySelectorAll('input,select,textarea')].filter(e => e.type !== 'hidden' && e.getClientRects().length);
+      const picks = shown.filter(e => e.type === 'radio' || e.type === 'checkbox');
+      return picks.length > 0 && picks.length === shown.length && /개인정보/.test(document.body.innerText)
+        && picks.some(e => /동의/.test([...(e.labels || [])].map(l => l.innerText).join(' ') || e.parentElement.innerText));
+    }""")
+
+
 def _entry_screen(page):
     """본문에 앞서 지원자를 등록하는 화면인지. 여기서는 아무것도 입력하거나 막지 않는다."""
     if any(frame.locator(_AUTH).count() for frame in page.frames):
@@ -456,11 +470,11 @@ def _stage(page, guard, master, store, config, provider, stage):
 
 
 def run_auto(page: Page, master, folder: Path, config, *, provider=None, max_steps=12, review=None):
-    if _entry_screen(page):
-        write_report(folder, [], _ENTRY)
+    if stop := _CONSENT if _consent_screen(page) else _ENTRY if _entry_screen(page) else None:
+        write_report(folder, [], stop)
         if review:
-            review(_ENTRY)
-        return _ENTRY
+            review(stop)
+        return stop
     page.bring_to_front()  # 뒤에 있는 탭은 화면을 그리지 않아 클릭이 끝나지 않는다
     host = page.evaluate("location.hostname")
     store = Store(folder / "auto" / host)

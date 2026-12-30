@@ -75,6 +75,23 @@ class Stage:
             return "미입력", "마스터 정보 없음"
         return "직접 확인", m.note if m.status != READY else "입력 전 중단"
 
+    def left(self):
+        """사용자가 직접 볼 칸. (구역, 라벨, 필수, 사유)별 개수."""
+        rows, unknown = Counter(), {}
+        for key, m in self.fields.items():
+            f = m.field
+            if key not in self.current:
+                continue
+            result, note = self.status(key, m)
+            if m.skip == "section" and f["required"] and not f["filled"] and not f["disabled"]:
+                unknown.setdefault((f["sections"] or [""])[0], []).append(f["label"] or f["placeholder"] or "(라벨 없음)")
+            if result in ("직접 확인", "미입력") or (m.skip in ("essay", "file", "consent") and not f["filled"]):
+                rows[(f["sections"] or [""])[0], f["label"] or f["placeholder"] or "(라벨 없음)", f["required"], note] += 1
+        # 경력처럼 구역 전체가 마스터에 없으면 한 줄로 줄인다
+        for section, labels in unknown.items():
+            rows[section, labels[0] + (f" 외 {len(labels) - 1}개" if len(labels) > 1 else ""), True, "마스터에 없는 종류"] += 1
+        return rows
+
     def render(self, n):
         rows = []
         shown = {key[:2] for key in self.current}
@@ -97,9 +114,24 @@ class Stage:
         return "\n".join(lines)
 
 
+def _left_table(stages):
+    """단계별로 남은 칸을 한곳에 모은다."""
+    rows = [(n, *row, count) for n, s in enumerate(stages, 1) for row, count in s.left().items()]
+    if not rows:
+        return []
+    print(f"남은 칸 {sum(r[-1] for r in rows)}개")
+    lines = ["## 남은 칸", "", "| 단계 | 구역 | 항목 | 필수 | 사유 |", "|---|---|---|---|---|"]
+    for n, section, label, required, note, count in rows:
+        name = _cell(label, 60) + (f" ×{count}" if count > 1 else "")
+        print(f"  {n}단계 · {name}{' (필수)' if required else ''} · {note}")
+        lines.append("| " + " | ".join(escape(x) for x in (str(n), _cell(section, 60), name, "필수" if required else "", _cell(note, 120))) + " |")
+    return ["\n".join(lines)]
+
+
 def write_report(folder, stages, result):
     path = folder / "reports" / datetime.now().strftime("auto-%Y%m%d-%H%M%S-%f.md")
-    body = ["# 지원서 자동입력 결과", result, *(s.render(i) for i, s in enumerate(stages, 1))]
+    details = [s.render(i) for i, s in enumerate(stages, 1)]
+    body = ["# 지원서 자동입력 결과", result, *_left_table(stages), *details]
     try:
         path.parent.mkdir(exist_ok=True, parents=True)
         path.write_text("\n\n".join(body), encoding="utf-8")

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from playwright.sync_api import Error, Page
 
-from . import ai
+from . import ai, steps
 from .assist import retry_method, suggest
 from .browser import ask, scan_page, sessions
 from .fill import Manual, _fill, _frame, _text, _INVALID, button_looks, radio_index
@@ -455,10 +455,10 @@ def _stage(page, guard, master, store, config, provider, stage):
     else:
         raise Stop("화면 내 반복 제한에 도달했습니다")
 
-    if stage.warnings:
-        raise Stop(stage.warnings[0])
     if stage.preserved - {control_id(m) for m in mappings if m.field["filled"]}:
         raise Stop("기존 입력란이 사라졌거나 비어 있습니다")
+    if stage.warnings:
+        raise Leftover(stage.warnings[0])
     if unresolved := stage.failures.keys() - stage.verified:
         raise Leftover("입력 결과를 직접 확인하세요 · " + stage.failures[next(iter(unresolved))])
     if any(m.field["required"] and not m.field["filled"] and not m.field["disabled"]
@@ -469,7 +469,8 @@ def _stage(page, guard, master, store, config, provider, stage):
     return scan
 
 
-def run_auto(page: Page, master, folder: Path, config, *, provider=None, max_steps=12, review=None):
+def run_auto(page: Page, master, folder: Path, config, *, provider=None, max_steps=12, review=None, confirm=None):
+    """confirm(버튼 글자, 제출 버튼이 함께 있는지)을 주면 확인받은 '다음'으로 끝까지 넘어간다. 없으면 안전한 버튼만 누른다."""
     if stop := _CONSENT if _consent_screen(page) else _ENTRY if _entry_screen(page) else None:
         write_report(folder, [], stop)
         if review:
@@ -485,30 +486,45 @@ def run_auto(page: Page, master, folder: Path, config, *, provider=None, max_ste
         protect_submission(page)
     with Guard(page) as guard:
         stages = []
-        result = _advance(page, master, store, guard, config, provider, max_steps, stages)
+        result = _advance(page, master, store, guard, config, provider, max_steps, stages, confirm)
         write_report(folder, stages, result)
     if review:
         review(result)
     return result
 
 
-def _advance(page, master, store, guard, config, provider, max_steps, stages):
-    visited, left = set(), []
+def _advance(page, master, store, guard, config, provider, max_steps, stages, confirm=None):
+    visited, left, tabbed = set(), [], False
     if max_steps <= 0:
         raise ValueError('max_steps must be positive')
     try:
         for n in range(1, max_steps+1):
             print(f"\n{n}단계 확인 중")
+            if n > 1 and _consent_screen(page):
+                return _CONSENT
             stages.append(Stage())
             tab = _next_tab(page)
             try:
                 scan = _stage(page, guard, master, store, config, provider, stages[-1])
             except Leftover as e:
-                if tab is None and not left:
+                if tab is None and not left and (tabbed or not confirm):
                     raise
                 left.append(f"{n}단계: {e}")
             if tab is not None and n < max_steps:
                 _move(page, guard, tab)
+                tabbed = True
+                continue
+            if confirm and not tabbed and not page.locator('[data-testid="resume-form-stepper-item"]').count():
+                if steps.essay_step(stages[-1]):
+                    return "자기소개서 단계까지 왔습니다. 남은 칸과 자기소개서는 직접 확인하세요."
+                button = steps.approved(page, store.folder, confirm)
+                if button is None:
+                    return "다음 단계로 가는 버튼이 없어 여기서 멈춥니다. 남은 칸을 직접 확인하세요."
+                if n == max_steps:
+                    return "단계 수 제한에 도달했습니다."
+                visited.add(_shape(scan_page(page)))
+                if _shape(steps.press(page, guard, button)) in visited:
+                    raise Stop("이전 화면으로 돌아왔습니다")
                 continue
             if left:
                 return "마지막 작성 단계까지 채웠습니다. 직접 확인할 단계 · " + " / ".join(left)
@@ -546,16 +562,26 @@ def cmd_auto(args, master, config, folder):
         print(f"대상 {page.evaluate('location.hostname')} · 자동입력 종료 후 직접 임시저장 가능 · 최종 제출 차단")
         if ask(page, "현재 지원서에서 시작할까요? [y/N]: ").lower() != "y":
             continue
-        def review(result):
-            print(result)
-            while not page.is_closed():
-                answer = ask(page, "지금 사이트에서 직접 임시저장하세요 · 최종 제출 차단 유지 · [m] 화면 선택으로 돌아가기   [q] 종료: ").lower()
-                if answer == "m":
-                    break
-                if answer == "q":
-                    page.context.close()
-                    break
-        run_auto(page, master, folder, config["ai"] if args.ai else None, review=review)
+        def confirm(label, beside_final):
+            note = " (이 화면에는 제출 버튼도 있습니다. 제출 버튼은 누르지 않습니다)" if beside_final else ""
+            return ask(page, f"다음 단계로 갈 때 '{label}' 버튼을 누를까요?{note}\n"
+                             "  넘어갈 때 지금 단계가 임시저장될 수 있습니다. 이 사이트에서는 다시 묻지 않습니다 [y/N]: ").lower() == "y"
+        again = True
+        while again and not page.is_closed():
+            again = False
+            def review(result):
+                nonlocal again
+                print(result)
+                while not page.is_closed():
+                    answer = ask(page, "마지막 화면은 직접 임시저장하세요 · 최종 제출 차단 유지 · [c] 지금 화면부터 이어서 진행   "
+                                       "[m] 화면 선택으로 돌아가기   [q] 종료: ").lower()
+                    if answer in ("c", "m"):
+                        again = answer == "c"
+                        break
+                    if answer == "q":
+                        page.context.close()
+                        break
+            run_auto(page, master, folder, config["ai"] if args.ai else None, review=review, confirm=confirm)
         if page.is_closed():
             return 0
     return 0

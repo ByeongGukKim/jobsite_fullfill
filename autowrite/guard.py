@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import contextmanager
 from urllib.parse import parse_qsl, unquote, urlsplit
 from weakref import WeakSet
 
@@ -33,8 +34,36 @@ _STEP_SAVE = re.compile(r"/applicant/v\d+/resume/step[1-4]$")
 _POSCO_SAVE = re.compile(r"/h22a01-recruit/H22A600[0-5]/save$")
 _POSCO_DRAFT = re.compile(rb'name="A_FLAG"\r\n\r\nT\r\n')
 _MOVE_ASK = "현재페이지를 저장 후 이동하시겠습니까?"
+# 다음 단계로 가는 버튼의 글자(공백 제외). 화면 쪽 보호 스크립트에서도 같은 식을 쓴다
+NEXT_LABEL = (r"(?:(?:임시)?저장(?:하기)?(?:후|하고|및|&|\+)?)?다음(?:단계|페이지|화면|항목)?(?:으로|로)?(?:이동|진행|작성|가기|계속)?(?:하기)?[>›→»]*"
+              r"|(?:임시)?저장(?:후|하고)(?:계속|이동)(?:하기)?|(?:save(?:and|&)?)?(?:next|continue)(?:step|page)?[>›→»]*")
+_STATIC = re.compile(r"\.(?:js|css|png|jpe?g|gif|svg|ico|woff2?|map)$", re.I)
 _FINAL_FLAG = re.compile(r"(?:is)?(?:final(?:submit)?|submit|complete|applycomplete)(?:yn|flag)?", re.I)
 _FINAL_VALUE = re.compile(_FINAL + r"|^(?:final|complete|finish)$", re.I)
+
+
+def saved_notice(text):
+    """'저장되었습니다'처럼 저장이 끝났다는 안내인지."""
+    text = re.sub(r"\s", "", text)
+    return bool(re.search(r"저장(?:이|을)?(?:완료)?(?:되었|됐|했|하였|완료)", text)) and not re.search(r"못|실패|않|오류|제출|최종", text)
+
+
+_NO_WAY_BACK = re.compile(r"제출|최종|지원완료|접수|수정(?:이|할수|은)?(?:불가|없)|변경(?:이|할수)?(?:불가|없)|동의|초기화|덮어|삭제(?:하고|후)")
+
+
+def save_question(text):
+    """'변경한 내용을 저장하시겠어요?'처럼 '예'가 저장인 물음인지. 저장하지 않으면 사라진다는 경고가 붙어 있어도 된다."""
+    text = re.sub(r"\s", "", text)
+    return bool(re.search(r"저장(?!(?:되|하)지|안)[^.?!]{0,14}(?:까요|습니까|겠어요|나요)", text)) and not _NO_WAY_BACK.search(text)
+
+
+def move_question(text):
+    """저장하고 다음 단계로 갈지 묻는 말인지. 제출이나 내용 삭제가 걸린 물음은 아니라고 본다."""
+    if save_question(text):
+        return True
+    text = re.sub(r"\s", "", text)
+    return bool(re.search(r"(?:저장|이동|진행|넘어가).{0,12}(?:까요|습니까|겠어요|나요)", text)) and not re.search(
+        r"제출|최종|지원완료|접수|수정(?:이|할수|은)?(?:불가|없)|변경(?:이|할수)?(?:불가|없)|삭제|초기화|사라|저장(?:되|하)지|동의", text)
 
 
 def _final_params(data):
@@ -60,6 +89,8 @@ def _final_params(data):
 
 def _final_request(req):
     url = urlsplit(req.url)
+    if req.method == "GET" and _STATIC.search(url.path):
+        return False  # submit.js처럼 이름만 비슷한 화면 구성 파일
     if _FINAL_PATH.search(unquote(url.path)) or any(_final_params({k: v}) for k, v in parse_qsl(url.query)):
         return True
     if req.method in ("GET", "HEAD", "OPTIONS"):
@@ -122,13 +153,13 @@ _MANUAL = r"""() => {
   const gate = btn => !!btn && labels(btn).some(t => /^(지원하기|지원서작성(하기)?)$/.test(t))
     && [...document.querySelectorAll('input[type=password]')].some(e => e.offsetWidth > 0 && e.offsetHeight > 0);
   // '다음'이나 번호가 붙은 단계 탭을 전송 버튼으로 만든 사이트가 있다. 막으면 화면을 넘길 수 없다.
-  const step = btn => !!btn && (labels(btn).some(t => /^(?:다음|이전)(?:단계|페이지|으로)?$/.test(t))
+  const step = btn => !!btn && (labels(btn).some(t => /^(?:__NEXT__|이전(?:단계|페이지|으로)?)$/i.test(t))
     || (/^[1-4]$/.test(btn.getAttribute('data-step') || '') && !!btn.closest('nav')));
   const permitted = (form, btn) => {
     if (gate(btn)) return true;
     const action = btn?.getAttribute('formaction') || form.getAttribute('action') || '';
     if (final.test(clean(action)) || unsafe(btn)) return false;
-    if (step(btn)) return true;
+    if (window.__awStepping || step(btn)) return true;
     return save(btn) || login(form, btn) || (!btn && (saving === form || /draft|tempsave|임시저장|\/save\b/i.test(action)));
   };
   window.addEventListener('click', e => {
@@ -146,7 +177,7 @@ _MANUAL = r"""() => {
   proto.requestSubmit = function(btn) {
     if (permitted(this, btn)) return nativeRequest.apply(this, arguments);
   };
-}""".replace("__FINAL__", _FINAL)
+}""".replace("__FINAL__", _FINAL).replace("__NEXT__", NEXT_LABEL)
 
 
 def protect_submission(page):
@@ -238,7 +269,26 @@ class Guard:
         self.site = origin(page.url)
         self.reason = ""
         self.moving = False  # 단계를 옮기는 동안에만 그 단계의 임시저장을 통과시킨다
+        self.stepping = False  # 사용자가 확인한 '다음' 버튼을 누르는 동안
         self.others = [p for p in page.context.pages if p != page]
+
+    @contextmanager
+    def step(self):
+        """확인받은 '다음'이 만드는 임시저장과 화면 이동만 통과시킨다. 최종 제출로 보이는 요청은 그대로 막는다."""
+        self.stepping = True
+        self._each("() => { window.__awStepping = true; window.__awStop?.() }")
+        try:
+            yield
+        finally:
+            self.stepping = False
+            self._each("() => { delete window.__awStepping }")
+
+    def _each(self, script):
+        for f in self.page.frames:
+            try:
+                f.evaluate(script)
+            except Error:
+                pass
 
     def _from_other_tab(self, req):
         """시작 전부터 열려 있던 다른 탭의 요청. 막으면 그 탭의 로그인이 풀릴 수 있다."""
@@ -285,6 +335,14 @@ class Guard:
                 and ("H22A6000" not in path or len(_POSCO_DRAFT.findall(req.post_data_buffer or b"")) == 1)):
             route.fallback()
             return
+        if self.stepping and (origin(req.url) == self.site or _family(req.url, self.site)):
+            if _final_request(req):
+                self.reason = "최종 제출로 보이는 요청이라 막았습니다. 지금 화면을 직접 확인하세요"
+                route.abort()
+                return
+            if req.method in ("GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH"):
+                route.fallback()
+                return
         if background and _AUTOSAVE_PATH.search(path):
             route.abort()  # 사이트가 주기적으로 보내는 자동저장. 사용자의 조작이 아니므로 막기만 하고 계속한다
             return
@@ -302,8 +360,12 @@ class Guard:
         if self.moving and dialog.type == "confirm" and dialog.message.strip() == _MOVE_ASK:
             dialog.accept()
             return
-        if self.moving and dialog.type == "alert":  # 필수 칸이 비어 넘어갈 수 없다는 안내
-            self.reason = "다음 단계로 넘어가지 못했습니다 · 사이트 안내: " + dialog.message.strip()[:80]
+        if self.stepping and (saved_notice(dialog.message) if dialog.type == "alert"
+                              else dialog.type == "confirm" and move_question(dialog.message)):
+            dialog.accept()
+            return
+        if (self.moving or self.stepping) and dialog.type in ("alert", "confirm"):  # 필수 칸이 비어 넘어갈 수 없다는 안내
+            self.reason = "다음 단계로 넘어가지 못했습니다 · 사이트 안내: " + dialog.message.strip()[:200]
             dialog.dismiss()
             return
         self.reason = "사이트 확인창이 나타나 취소했습니다"
@@ -319,6 +381,8 @@ class Guard:
             raise Stop(self.reason)
         if self.page.is_closed() or origin(self.page.url) != self.site:
             raise Stop("지원서 탭 또는 사이트가 변경됐습니다")
+        if self.stepping:
+            return  # 화면이 바뀌는 중에는 클릭 차단을 다시 걸지 않는다. 요청 차단은 계속 동작한다
         for f in self.page.frames:
             if f == self.page.main_frame or origin(f.url) == self.site:
                 f.evaluate(_INSTALL)
@@ -327,11 +391,7 @@ class Guard:
         self.page.remove_listener("dialog", self._dialog)
         if self.page.is_closed() and not self.page.context.pages:
             return
-        for f in self.page.frames:
-            try:
-                f.evaluate("() => window.__awStop?.()")
-            except Error:
-                pass
+        self._each("() => window.__awStop?.()")
         self.page.context.unroute("**/*", self._route)
 
 

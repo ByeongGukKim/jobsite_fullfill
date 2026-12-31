@@ -25,6 +25,7 @@ class Stage:
         self.notes = {}
         self.extra = []
         self.warnings = []
+        self.info = []  # 막거나 취소하고 계속 진행한 일
         self.opened = set()  # 프로그램이 "추가"로 새로 연 칸의 (프레임, 선택자)
         self.clicks = Counter()
         self.defaults = set()  # 사이트 기본값을 마스터 값으로 바꾸는 칸
@@ -110,7 +111,7 @@ class Stage:
         lines = ["## " + summary, "", "| 구역 | 항목 | 종류 | 필수 | 시도 | 처리 | 사유 |", "|---|---|---|---|---|---|---|"]
         for row in rows:
             lines.append("| " + " | ".join(escape(_cell(x, 120)) for x in row) + " |")
-        lines.extend(["", *("- " + escape(_cell(t, 120)) for t in self.warnings + self.extra), ""])
+        lines.extend(["", *("- " + escape(_cell(t, 120)) for t in self.warnings + self.info + self.extra), ""])
         return "\n".join(lines)
 
 

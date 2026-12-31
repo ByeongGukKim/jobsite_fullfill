@@ -206,8 +206,45 @@
     const n = kinds.filter((b) => b !== el && (b.compareDocumentPosition(el) & 4)).length;
     return kinds.length ? (inside ? n - 1 : n) : null;
   };
+  // 칸 바로 앞과 뒤에 적힌 글자("입학 [칸] 년"). 사이에 다른 칸이 있으면 그 칸의 글자이므로 읽지 않는다
+  const aroundOf = (el) => {
+    const box = el.closest('td,dd,li') || el.parentElement?.parentElement || el.parentElement;
+    if (!box) return ['', ''];
+    const parts = ['', ''];
+    let side = 0;
+    const walk = (n) => {
+      if (n === el) { side = 1; return true; }
+      if (n.nodeType === Node.TEXT_NODE) { parts[side] += ' ' + n.textContent; return true; }
+      if (n.nodeType !== Node.ELEMENT_NODE) return true;
+      if (n.matches(FIELD) && !n.contains(el)) {
+        if (n.type === 'hidden') return true;
+        if (side) return false;
+        parts[0] = '';
+        return true;
+      }
+      if (n.matches(SKIP_TEXT) && !n.contains(el)) return true;
+      return [...n.childNodes].every(walk);
+    };
+    walk(box);
+    return [tidy(parts[0]).slice(-30), tidy(parts[1]).slice(0, 30)];
+  };
+  // 표에서 이 행에 걸친 머리글 전부. '일어' 하나가 OPIc, OPI 두 줄에 걸치면 둘째 줄 안에는 '일어'가 없다
+  const rowHeads = (el) => {
+    const row = el.closest('tr');
+    const rows = row ? [...row.parentElement.children].filter((r) => r.tagName === 'TR') : [];
+    const at = rows.indexOf(row), out = [];
+    rows.slice(Math.max(0, at - 30), at + 1).forEach((r, i, all) => {
+      for (const th of r.children) {
+        const t = th.tagName === 'TH' && (r === row || th.rowSpan > all.length - 1 - i) ? textOf(th) : '';
+        if (t && t.length <= 40) out.push(t);
+      }
+    });
+    return out.slice(0, 4);
+  };
   const base = (el, type, label) => ({
     lookup: lookupOf(el, type),
+    around: aroundOf(el),
+    row_heads: rowHeads(el),
     ...eduInfo(el),
     type,
     form_group: el.form ? idOf(el.form) : 0,
@@ -278,9 +315,10 @@
       const wrap = el.closest('label'); // 제목 라벨도 첫 선택지를 가리키는 폼이 있어 감싼 글자를 먼저 쓴다
       const option = (wrap && textOf(wrap)) || ownLabel(el)?.text || textOf(el) || (role(el) ? tidy(el.textContent) : '') || textOf(el.nextSibling) || besideRadio(el);
       const checked = !!el.checked || el.getAttribute('aria-checked') === 'true';
-      const group = radios[key] ??= { first: el, els: [], options: [], selectors: [], checked: false, selected: '' };
+      const group = radios[key] ??= { first: el, els: [], options: [], before: [], selectors: [], checked: false, selected: '' };
       group.els.push(el);
       group.options.push(option);
+      group.before.push(textOf(el.previousSibling));
       group.selectors.push(selectorOf(el));
       group.checked = group.checked || checked;
       if (checked) group.selected = option;
@@ -300,7 +338,13 @@
   }
   const resolved = fields.map((f) => {
     if (!f.radioKey) return f;
-    const { first, els, options, selectors, checked, selected } = radios[f.radioKey];
+    const { first, els, before, selectors, checked } = radios[f.radioKey];
+    let { options, selected } = radios[f.radioKey];
+    // '남 ○ 여 ○'처럼 글자가 버튼 앞에 있으면 뒤의 글자는 다음 선택지의 것이라 마지막 선택지만 이름이 없다
+    if (options.length > 1 && !options[options.length - 1] && before.every(Boolean)) {
+      options = before;
+      selected = before[els.findIndex((e) => e.checked || e.getAttribute('aria-checked') === 'true')] || '';
+    }
     // 학교 줄마다 '최종졸업(예정)'이 하나씩 있는 폼. 이름이 모두 같아 어느 학교의 선택지인지를 이름으로 쓴다
     if (options.length > 1 && options.every((o) => o === options[0] && /^최종\s?(?:학력|졸업|학교)/.test(o))) {
       const schools = els.map((e) => (sectionsOf(e, '')[0] || '').replace(/\s*\*.*$/, ''));
@@ -320,7 +364,8 @@
       }
     }
     if (label) used.push(label.node);
-    return { ...base(first, 'radio', label), options, option_selectors: selectors, selected, filled: checked };
+    return { ...base(first, 'radio', label), options, option_values: els.map((e) => String(e.value || '').slice(0, 20)),
+      option_selectors: selectors, selected, filled: checked };
   });
 
   // 라디오 대신 일반 버튼을 나란히 둔 선택지. 저장·이동 버튼과 섞이지 않게 정해진 라벨에서만 찾는다.

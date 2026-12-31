@@ -125,14 +125,21 @@ _MANUAL = r"""() => {
   if (window.__awFinalGuard) return;
   // 우편번호 검색창의 '검색'도 폼 전송이라 막으면 주소를 찾을 수 없다. 지원서를 제출할 수 있는 화면이 아니다.
   if (/^postcode\.map\.(kakao|daum)\.(com|net)$/.test(location.hostname)) return;
+  // 인크루트의 학교·주소·사진 창. 검색 버튼이 frmSubmit()이라 막히면 직접 찾을 수도 없다. 지원서 전송은 본문 화면에서만 나간다.
+  if (/(^|\.)incruit\.com$/.test(location.hostname) && location.pathname.startsWith('/_lc/popup/')) return;
   window.__awFinalGuard = true;
   const final = /__FINAL__|^finish$|^complete$/i;
-  const draft = /^(?:임시)?저장(?:하기)?$|^(?:save|savedraft|saveasdraft|draftsave|tempsave)$/i;
+  const draft = /^(?:(?:입사)?지원서)?(?:임시)?저장(?:하기)?$|^(?:save|savedraft|saveasdraft|draftsave|tempsave)$/i;
   const clean = s => (s || '').replace(/\s/g,'');
   const labels = el => [el.innerText, el.getAttribute('aria-label'), el.title,
     el.tagName === 'INPUT' ? el.value : '', el.querySelector('img')?.alt].map(clean);
+  // 임시저장 버튼도 form.submit()으로 보내는 일이 흔하다. 그 호출 자체는 제출 표시로 보지 않는다.
+  const code = el => {
+    const text = el.getAttribute('onclick') || '';
+    return labels(el).some(t => draft.test(t)) ? text.replace(/\.submit\(\s*\)/g, '') : text;
+  };
   const unsafe = el => !!el && [...labels(el), el.id, el.name, el.getAttribute('data-action'),
-    el.getAttribute('formaction'), el.getAttribute('href'), el.getAttribute('onclick')]
+    el.getAttribute('formaction'), el.getAttribute('href'), code(el)]
     .some(t => final.test(clean(t)));
   // 공고 화면의 '지원하기'는 작성 화면으로 들어가는 버튼이다. 입력칸이나 제출·검토 문구가 있는 화면에서는 계속 막는다.
   const entry = el => {
@@ -148,9 +155,12 @@ _MANUAL = r"""() => {
   const proto = HTMLFormElement.prototype;
   const nativeSubmit = proto.submit, nativeRequest = proto.requestSubmit;
   let saving = null;
-  const login = (form, btn) => !!form.querySelector('input[type=password]') && (!btn || labels(btn).some(t => /^(로그인(하기)?|login|signin)$/i.test(t)));
+  // 본문에 지원서 비밀번호 칸을 둔 사이트가 있다. 칸이 많은 화면은 로그인이나 접수 화면이 아니다.
+  const small = root => [...root.querySelectorAll('input,select,textarea')]
+    .filter(e => e.getClientRects().length && !/^(hidden|submit|button|image|reset)$/.test(e.type)).length <= 15;
+  const login = (form, btn) => !!form.querySelector('input[type=password]') && small(form) && (!btn || labels(btn).some(t => /^(로그인(하기)?|login|signin)$/i.test(t)));
   // 비밀번호를 만드는 접수 화면의 '지원하기'는 최종 제출이 아니라 본문으로 들어가는 버튼이다
-  const gate = btn => !!btn && labels(btn).some(t => /^(지원하기|지원서작성(하기)?)$/.test(t))
+  const gate = btn => !!btn && small(document) && labels(btn).some(t => /^(지원하기|지원서작성(하기)?)$/.test(t))
     && [...document.querySelectorAll('input[type=password]')].some(e => e.offsetWidth > 0 && e.offsetHeight > 0);
   // '다음'이나 번호가 붙은 단계 탭을 전송 버튼으로 만든 사이트가 있다. 막으면 화면을 넘길 수 없다.
   const step = btn => !!btn && (labels(btn).some(t => /^(?:__NEXT__|이전(?:단계|페이지|으로)?)$/i.test(t))
@@ -164,12 +174,14 @@ _MANUAL = r"""() => {
   };
   window.addEventListener('click', e => {
     const b = e.target.closest('button,a,input[type=submit],input[type=button],input[type=image],[role=button],[data-action]');
+    if (b) saving = null;
     if (!b || entry(b) || gate(b)) return;
     if (unsafe(b) || (b.form && ['submit','image'].includes(b.type) && !permitted(b.form,b))) {
       stop(e);
     } else if (save(b)) {
-      saving = b.form || b.closest('form');
-      setTimeout(() => {saving = null}, 0);
+      // 서버 확인을 거쳐 잠시 뒤에 저장하는 사이트가 있다. 다른 버튼을 누르면 바로 끝난다.
+      const form = saving = b.form || b.closest('form');
+      setTimeout(() => {if (saving === form) saving = null}, 3000);
     }
   }, true);
   window.addEventListener('submit', e => {if (!permitted(e.target,e.submitter)) stop(e)}, true);
@@ -228,8 +240,9 @@ _INSTALL = r"""() => {
 
 # 학교·전공 이름을 조회하는 동안에만, 조회임이 주소에 드러나는 같은 사이트의 요청을 통과시킨다.
 LOOKUPS = WeakSet()
-_LOOKUP_PATH = re.compile(r"/(?:select|search|find|get|list)[a-z]*(?:schl?|school|univ|mjr|major|dept)[a-z]*(?:\.\w+)?$", re.I)
-_LOOKUP_API = re.compile(r"/search-filter/(?:high-school|college|college-major|license|foreign-exam)$", re.I)
+_LOOKUP_PATH = re.compile(r"/(?:select|search|find|get|list)[a-z]*(?:schl?|school|univ|mjr|major|dept)[a-z]*(?:\.\w+)?$"
+                          r"|/_lc/popup/popup_search(?:school|license)_ajax\.asp$", re.I)
+_LOOKUP_API = re.compile(r"/search-filter/(?:high-school|college|college-major|license|foreign-exam)$|^/app/search/addrsearchapi\.do$", re.I)
 # 로그인 유지 요청을 막으면 사이트가 스스로 로그아웃해 저장하지 않은 입력이 사라진다.
 _KEEPALIVE_PATH = re.compile(r"/(?:keep[-_]?(?:login|alive|session)|(?:extend|refresh)[-_]?(?:login|session|token)|[\w-]*auth/[\w/-]*token)$", re.I)
 # 같은 회사 서버의 코드표 조회. 단계가 바뀌거나 선택지가 열릴 때마다 필요하다.
@@ -270,6 +283,12 @@ class Guard:
         self.reason = ""
         self.moving = False  # 단계를 옮기는 동안에만 그 단계의 임시저장을 통과시킨다
         self.stepping = False  # 사용자가 확인한 '다음' 버튼을 누르는 동안
+        self.notice = ""  # 방금 넣은 칸 때문에 뜬 사이트의 알림이나 확인창. 그 칸만 실패로 남긴다
+        self.log = []  # 막거나 취소하고 계속 진행한 일
+        self.dialogs = 0  # 사용자가 그대로 두고 계속하라고 한 창의 수
+        self.body_ok = False  # 인증 칸이 있지만 지원서 본문이 맞다고 사용자가 확인했는지
+        self.incruit = None  # 인크루트 화면에서 처음 볼 때 정한 기본값
+        self.blind_ok = False  # 사용자가 블라인드 안내를 읽고 진행하기로 했는지
         self.others = [p for p in page.context.pages if p != page]
 
     @contextmanager
@@ -294,6 +313,13 @@ class Guard:
         """시작 전부터 열려 있던 다른 탭의 요청. 막으면 그 탭의 로그인이 풀릴 수 있다."""
         try:
             return req.frame.page in self.others
+        except Error:
+            return False
+
+    def _embedded(self, req):
+        """다른 사이트를 iframe으로 여는 단순 조회."""
+        try:
+            return req.method == "GET" and origin(req.url) != self.site and req.frame.parent_frame is not None
         except Error:
             return False
 
@@ -346,17 +372,46 @@ class Guard:
         if background and _AUTOSAVE_PATH.search(path):
             route.abort()  # 사이트가 주기적으로 보내는 자동저장. 사용자의 조작이 아니므로 막기만 하고 계속한다
             return
-        unsafe = (req.method not in ("GET", "HEAD") or _WRITE.search(url)
+        still = (req.method == "GET" and req.resource_type in ("image", "stylesheet", "font", "script")
+                 and _STATIC.search(path) and not urlsplit(url).query)  # btDelete.gif처럼 이름만 비슷한 그림
+        unsafe = (req.method not in ("GET", "HEAD") or (_WRITE.search(url) and not still)
                   or (req.resource_type not in ("image", "stylesheet", "font", "script", "media")
                       and origin(req.url) != self.site))
         if unsafe:
-            if req.is_navigation_request() or origin(req.url) == self.site:
-                self.reason = "저장·전송 가능성이 있는 요청을 차단했습니다"
+            if self._embedded(req):
+                pass  # 광고·통계용 iframe. 막기만 하고 계속한다
+            elif req.is_navigation_request() or origin(req.url) == self.site:
+                self._blocked(req)
             route.abort()
         else:
             route.fallback()
 
+    def note(self, text):
+        """멈추지 않고 넘어간 일. 보고서에 남긴다."""
+        if text not in self.log:
+            self.log.append(text)
+
+    def _blocked(self, req):
+        """저장·전송으로 보이는 요청을 막은 뒤. 입력 중이면 막기만 하고 계속하고, 최종 제출이나 단계 이동이면 전체를 멈춘다."""
+        if _final_request(req) and not re.search(r"auto[-_]?complete", urlsplit(req.url).path, re.I):
+            self.reason = "최종 제출로 보이는 요청이라 막았습니다. 지금 화면을 직접 확인하세요"
+        elif self.moving or self.stepping or req.is_navigation_request():
+            self.reason = "저장·전송 가능성이 있는 요청을 차단했습니다"
+        else:
+            path = re.sub(r"\d{3,}|[^\x20-\x7e]+", "…", urlsplit(req.url).path)[-60:]
+            self.note(f"저장·전송 가능성이 있는 요청을 막고 계속함 · {req.method} {path}")
+
     def _dialog(self, dialog):
+        # '군필여부를 군필(을)를 선택하셨습니다'처럼 고른 것을 되읽어 주는 알림
+        if dialog.type == "alert" and re.search(r"선택하셨습니다", dialog.message) and not re.search(r"오류|불가|실패|없습니다", dialog.message):
+            dialog.accept()
+            return
+        # 방금 넣은 칸의 형식이 맞지 않는다는 알림. 그 칸만 실패로 남기고 나머지는 계속 채운다
+        if (dialog.type == "alert" and not (self.moving or self.stepping)
+                and re.search(r"(?:정확히|올바르게|바르게)\s*입력되지\s*않았|숫자로?만\s*입력", dialog.message)):
+            self.notice = dialog.message.strip()[:80]
+            dialog.accept()
+            return
         if self.moving and dialog.type == "confirm" and dialog.message.strip() == _MOVE_ASK:
             dialog.accept()
             return
@@ -368,7 +423,10 @@ class Guard:
             self.reason = "다음 단계로 넘어가지 못했습니다 · 사이트 안내: " + dialog.message.strip()[:200]
             dialog.dismiss()
             return
-        self.reason = "사이트 확인창이 나타나 취소했습니다"
+        # 무엇을 묻는지 모르는 창은 취소하고, 그때 넣던 칸만 직접 확인하게 남긴다
+        text = re.sub(r"\S+@\S+|\d{3,}", "…", " ".join(dialog.message.split()))[:80]
+        self.notice = "확인창을 취소함: " + text
+        self.note("사이트 확인창을 취소하고 계속함 · " + text)
         dialog.dismiss()
 
     def __enter__(self):

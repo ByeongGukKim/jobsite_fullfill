@@ -7,7 +7,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from . import ai
+from . import ai, incruit
 from .catalog import BY_KEY, LIST_GROUPS, activity_context, groups_of
 from .mapper import Mapping, assign_indexes, map_fields, normalize, signature, school_date_parts, confirms_email
 from .master import Master
@@ -178,8 +178,12 @@ def _score_beside_grade(mappings: list[Mapping], master: Master) -> None:
 
 
 def judge(scan: dict, master: Master, store: Store, config: dict, use_ai: bool, providers: list | None = None,
-          *, suggestions: dict[str, str] | None = None, own_rows=None, shown=None, opened=()):
+          *, suggestions: dict[str, str] | None = None, own_rows=None, shown=None, opened=(), links=None):
     mappings = map_fields(scan["fields"], own_rows=own_rows or ())
+    if scan.get("incruit"):
+        incruit.apply(mappings, scan["incruit"], master)
+    if links:
+        links.apply(mappings, master, store.decisions)
     for m in mappings:
         if not m.skip and _not_needed(m, master):
             m.skip, m.key = "dependent", None
@@ -200,6 +204,9 @@ def judge(scan: dict, master: Master, store: Store, config: dict, use_ai: bool, 
         if m.skip:
             m.status, m.note = SKIP, _SKIP_NOTES[m.skip]
             continue
+        if m.hold:
+            m.sure, m.status, m.note = True, ASK, m.hold
+            continue
         sig = sigs[id(m)]
         decided, answer = store.decisions.get(sig), store.cached(sig, m)
         if suggestions is not None:
@@ -208,6 +215,10 @@ def judge(scan: dict, master: Master, store: Store, config: dict, use_ai: bool, 
             m.key, m.status, m.note = None, SKIP, "직접 제외함"
         elif decided:
             m.key, m.status, m.note = decided, READY, "직접 확정"
+        elif m.linked:
+            m.status, m.note = READY, m.linked
+        elif links and answer is None and not m.sure and m.rule[0] and not m.key:
+            m.status, m.note = ASK, "AI도 맞는 항목을 찾지 못함"
         elif answer is None:
             m.status, m.note = (READY, "규칙 (AI 미검증)") if m.sure else (ASK, "규칙이 확신하지 못함")
         elif answer == ai.UNKNOWN:

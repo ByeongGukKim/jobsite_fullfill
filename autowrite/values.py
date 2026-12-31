@@ -76,6 +76,8 @@ def choose_option(key: str, value: str, options: list[str], aliases=(), major: s
         forms = {*variants(option), normalize(re.sub(r"\(.*?\)", "", option)), latin} - {""}
         if forms & wanted or (number is not None and _number(option) == number):
             matched.append(i)
+    if len(matched) > 1:  # '졸업'과 '졸업(예)'처럼 괄호만 다른 선택지
+        matched = [i for i in matched if normalize(options[i]) == normalize(value)] or matched
     return matched[0] if len(matched) == 1 else None
 
 
@@ -112,7 +114,7 @@ def candidates(m: Mapping, value: str, page_formats: list[str]) -> list[str]:
     part, parts = m.part, m.parts
     if m.key == "person.name_ko" and m.split_name:
         return [value]  # input_value에서 이미 분리된 값
-    if not field.get("school_date") and any(v.endswith("기간") for v in variants(field["label"])) and parts % 2 == 0:
+    if not field.get("school_date") and not m.pieces and any(v.endswith("기간") for v in variants(field["label"])) and parts % 2 == 0:
         parts //= 2
         part %= parts
 

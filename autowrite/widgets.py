@@ -6,6 +6,7 @@ import re
 
 from playwright.sync_api import Error
 
+from . import incruit
 from .catalog import BY_KEY, LIST_GROUPS
 from .guard import LOOKUPS, Stop, click_button, click_education
 from .mapper import normalize
@@ -22,6 +23,8 @@ def whole_date(m):
 
 def special(m):
     f = m.field
+    if f.get("incruit") and m.key and not f["filled"] and not f["disabled"] and m.status in (ASK, READY):
+        return "incruit"
     if m.key in ("person.zipcode", "person.address") and m.sure and not f["filled"] and f["type"] == "text" and (
             f["readonly"] or f["disabled"]) and not f["searchable"] and m.status in (ASK, READY):
         return "postcode"
@@ -131,7 +134,9 @@ def _pick(frame, m, value):
 
 def fill_widget(frame, m, value, kind, master=None):
     if kind == "postcode" and (m.key == "person.zipcode" or master.value("person.zipcode")):
-        return postcode(frame, m, master)
+        return incruit.postcode(frame, m, master) if incruit.is_incruit(frame.url) else postcode(frame, m, master)
+    if kind == "incruit":
+        return incruit.lookup(frame, m, value, master)
     if kind == "pick":
         return _pick(frame, m, value)
     if kind == "search":

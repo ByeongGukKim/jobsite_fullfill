@@ -37,8 +37,18 @@ class Mapping:
     track: str | None = None  # 전공 검색창에서 먼저 골라야 하는 계열
     aliases: tuple = ()  # 검색 목록에서 같은 것으로 볼 이름. 앞의 것부터 찾는다
     major: str = ""  # 계열을 세부 분야로 나눈 목록에서 쓸 전공 이름
+    text: str | None = None  # 사이트가 정한 표기로 바꾼 값
+    row: int | None = None  # 화면 순서와 상관없이 정해진 마스터 항목 번호
+    hold: str = ""  # 자동으로 채우지 않는 이유
+    fixed: bool = False  # 채용 시스템 전용 규칙으로 정한 연결. AI에 묻지 않는다
+    linked: str = ""  # AI가 정했거나 확인한 연결의 근거
+    rule: tuple = (None, False, None)  # AI의 답을 합치기 전 규칙의 판단(키, 확신, 제외 이유)
+    conflict: tuple = ()  # 규칙과 AI의 의견이 갈렸을 때 (규칙의 키, AI의 키)
+    pieces: bool = False  # 연·월·일이 따로 있는 칸이라고 AI가 확인함
 
     def input_value(self, master: Master) -> str | None:
+        if self.text is not None:
+            return self.text
         if self.key == "person.name_ko" and self.parts > 1:
             parts = master.korean_name_parts()
             return parts[self.part] if self.split_name and parts else None
@@ -397,7 +407,9 @@ def assign_indexes(mappings: list[Mapping]) -> None:
     seen: dict[tuple, int] = defaultdict(int)
     row = -1
     for m in mappings:
-        m.index = 0
+        m.index = m.row or 0
+        if m.row is not None:
+            continue
         if m.key == "activity.type":
             row += 1
         if row >= 0 and m.key and m.key.startswith("activity."):
